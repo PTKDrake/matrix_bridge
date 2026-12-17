@@ -1,0 +1,8 @@
+{
+  "name": "matrix-bridge-interop",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "matrix-js-sdk": "45.2.0"
+  }
+}

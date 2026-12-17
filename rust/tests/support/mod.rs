@@ -1,0 +1,247 @@
+//! Runs a real tuwunel homeserver (`TUWUNEL_BIN`) whose accounts log in with a JWT.
+
+use std::{
+    net::TcpListener,
+    process::{Child, Command, Stdio},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use hmac::{Hmac, KeyInit, Mac};
+use matrix_bridge::{
+    BridgeClient, ClientConfig, Message, Session,
+    matrix_sdk::{
+        Client,
+        ruma::{
+            EventId, OwnedRoomId, RoomId, UserId,
+            api::client::room::create_room::v3::Request as CreateRoom,
+            events::{
+                InitialStateEvent,
+                room::{
+                    encryption::RoomEncryptionEventContent,
+                    history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
+                },
+            },
+            serde::Raw,
+        },
+    },
+};
+use serde_json::json;
+use sha2::Sha256;
+use tempfile::TempDir;
+
+const SECRET: &str = "matrix-bridge-test-secret-that-is-long-enough";
+pub const JWT_LOGIN: &str = "org.matrix.login.jwt";
+
+pub struct Homeserver {
+    process: Child,
+    data: TempDir,
+    pub url: String,
+}
+
+impl Homeserver {
+    pub async fn start() -> Self {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init();
+        let binary =
+            std::env::var("TUWUNEL_BIN").expect("TUWUNEL_BIN must point to a tuwunel binary");
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let data = tempfile::tempdir().unwrap();
+        let config = data.path().join("tuwunel.toml");
+        std::fs::write(
+            &config,
+            format!(
+                r#"[global]
+server_name = "bridge.test"
+database_path = "{}"
+address = ["127.0.0.1"]
+port = {port}
+allow_registration = false
+login_with_password = false
+allow_federation = false
+allow_encryption = true
+trusted_servers = []
+new_user_displayname_suffix = ""
+grant_admin_to_first_user = false
+log = "error"
+
+[global.jwt]
+enable = true
+key = "{SECRET}"
+algorithm = "HS256"
+require_exp = true
+"#,
+                data.path().join("db").display()
+            ),
+        )
+        .unwrap();
+        let process = Command::new(binary)
+            .env("TUWUNEL_CONFIG", &config)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let homeserver = Self {
+            process,
+            data,
+            url: format!("http://127.0.0.1:{port}"),
+        };
+        eventually("the homeserver answers", || async {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        })
+        .await;
+        homeserver
+    }
+
+    /// Logs a device in, as the backend of an app does, and returns what the backend gives the app.
+    pub async fn session(&self, user: &str, device_id: &str) -> Session {
+        let client = Client::builder()
+            .homeserver_url(&self.url)
+            .build()
+            .await
+            .unwrap();
+        let data = json!({ "token": token(user) }).as_object().unwrap().clone();
+        let response = client
+            .matrix_auth()
+            .login_custom(JWT_LOGIN, data)
+            .unwrap()
+            .device_id(device_id)
+            .initial_device_display_name(&format!("Test · {device_id}"))
+            .send()
+            .await
+            .unwrap();
+        Session {
+            user_id: response.user_id.to_string(),
+            device_id: response.device_id.to_string(),
+            access_token: response.access_token,
+        }
+    }
+
+    /// A new device of `user`, logged in and syncing.
+    pub async fn device(&self, user: &str, device_id: &str) -> BridgeClient {
+        let client = self.open(device_id, "store key").await.unwrap();
+        client
+            .restore(self.session(user, device_id).await)
+            .await
+            .unwrap();
+        client.start_sync();
+        client
+    }
+
+    pub async fn open(&self, device_id: &str, key: &str) -> matrix_bridge::Result<BridgeClient> {
+        BridgeClient::open(ClientConfig {
+            homeserver_url: self.url.clone(),
+            store_path: self.store(device_id),
+            store_key: key.to_owned(),
+        })
+        .await
+    }
+
+    pub fn store(&self, device_id: &str) -> std::path::PathBuf {
+        self.data.path().join("devices").join(device_id)
+    }
+}
+
+impl Drop for Homeserver {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+pub fn token(user: &str) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let encode = |value: serde_json::Value| URL_SAFE_NO_PAD.encode(value.to_string());
+    let unsigned = format!(
+        "{}.{}",
+        encode(json!({ "alg": "HS256", "typ": "JWT" })),
+        encode(json!({ "sub": user, "iat": now, "exp": now + 60 }))
+    );
+    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+    mac.update(unsigned.as_bytes());
+    format!(
+        "{unsigned}.{}",
+        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    )
+}
+
+pub async fn eventually<F, Fut>(what: &str, check: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    for _ in 0..120 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("did not happen: {what}");
+}
+
+/// Creates an encrypted room and waits until `other` has joined it.
+pub async fn encrypted_room(owner: &BridgeClient, other: &BridgeClient) -> OwnedRoomId {
+    let mut request = CreateRoom::new();
+    let encryption = InitialStateEvent::with_empty_state_key(
+        RoomEncryptionEventContent::with_recommended_defaults(),
+    );
+    let visibility = InitialStateEvent::with_empty_state_key(
+        RoomHistoryVisibilityEventContent::new(HistoryVisibility::Shared),
+    );
+    request.initial_state = vec![
+        Raw::new(&encryption).unwrap().cast_unchecked(),
+        Raw::new(&visibility).unwrap().cast_unchecked(),
+    ];
+    let room = owner.sdk().create_room(request).await.unwrap();
+    let room_id = room.room_id().to_owned();
+    invite(owner, other, &room_id).await;
+    room_id
+}
+
+pub async fn invite(owner: &BridgeClient, other: &BridgeClient, room_id: &RoomId) {
+    let user_id: &UserId = other.sdk().user_id().unwrap();
+    let room = owner.sdk().get_room(room_id).unwrap();
+    room.invite_user_by_id(user_id).await.unwrap();
+    eventually("the invitation arrives", || async {
+        other.invitations().iter().any(|id| id == room_id)
+    })
+    .await;
+    other.sdk().get_room(room_id).unwrap().join().await.unwrap();
+    eventually("the owner sees the member", || async {
+        room.get_member_no_sync(user_id)
+            .await
+            .unwrap()
+            .is_some_and(|member| {
+                *member.membership()
+                    == matrix_bridge::matrix_sdk::ruma::events::room::member::MembershipState::Join
+            })
+    })
+    .await;
+}
+
+/// The text of a message as this device reads it; none when it cannot decrypt it.
+pub async fn read(client: &BridgeClient, room_id: &RoomId, event_id: &str) -> Option<String> {
+    match client
+        .message(room_id, &EventId::parse(event_id).unwrap())
+        .await
+    {
+        Ok(Message::Content(event)) => event["content"]["body"].as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+pub async fn reads(client: &BridgeClient, room_id: &RoomId, event_id: &str, text: &str) {
+    eventually(&format!("the device reads \"{text}\""), || async {
+        read(client, room_id, event_id).await.as_deref() == Some(text)
+    })
+    .await;
+}

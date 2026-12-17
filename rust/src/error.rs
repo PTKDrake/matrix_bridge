@@ -1,0 +1,31 @@
+#[derive(Debug, thiserror::Error)]
+pub enum BridgeError {
+    #[error("the account already has a chat identity; this device must be verified instead")]
+    IdentityExists,
+    #[error("the account has no chat identity yet")]
+    NoIdentity,
+    #[error("the chat identity is incomplete on this device, so its recovery key would not work")]
+    IdentityIncomplete,
+    #[error("this device is not verified")]
+    NotVerified,
+    #[error("the room is not encrypted")]
+    RoomNotEncrypted,
+    #[error("the room is not known to this device")]
+    UnknownRoom,
+    #[error("the other device cannot do this kind of verification")]
+    UnsupportedVerification,
+    #[error("the verification was cancelled: {0}")]
+    VerificationCancelled(String),
+    #[error("the code is not a verification code of this account")]
+    InvalidQrCode,
+    #[error("the homeserver asked for an authentication this library does not know")]
+    UnsupportedAuth,
+    #[error(transparent)]
+    Sdk(Box<dyn std::error::Error + Send + Sync>),
+}
+
+pub type Result<T> = std::result::Result<T, BridgeError>;
+
+pub(crate) fn sdk<E: std::error::Error + Send + Sync + 'static>(error: E) -> BridgeError {
+    BridgeError::Sdk(Box::new(error))
+}

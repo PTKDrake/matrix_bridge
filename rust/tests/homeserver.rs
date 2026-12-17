@@ -1,0 +1,237 @@
+mod support;
+
+use matrix_bridge::{BridgeError, DeviceTrust};
+use serde_json::json;
+use support::{Homeserver, JWT_LOGIN, encrypted_room, eventually, invite, read, reads, token};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_read_each_other() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::NoIdentity);
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
+    assert!(matches!(
+        an.create_identity().await,
+        Err(BridgeError::IdentityExists)
+    ));
+
+    let room = encrypted_room(&an, &binh).await;
+    let first = an.send_text(&room, "Chào Bình").await.unwrap();
+    reads(&binh, &room, &first, "Chào Bình").await;
+    let second = binh.send_text(&room, "Chào An").await.unwrap();
+    reads(&an, &room, &second, "Chào An").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_nobody_verified_neither_reads_nor_sends_until_it_gets_the_recovery_key() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    let recovery_key = an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&an, &binh).await;
+    let before = binh.send_text(&room, "trước khi có máy mới").await.unwrap();
+    reads(&an, &room, &before, "trước khi có máy mới").await;
+
+    let new = server.device("an", "AN2").await;
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Unverified);
+    assert!(matches!(
+        new.create_identity().await,
+        Err(BridgeError::IdentityExists)
+    ));
+    eventually("the new device knows the room", || async {
+        new.sdk().get_room(&room).is_some()
+    })
+    .await;
+    let after = binh.send_text(&room, "sau khi có máy mới").await.unwrap();
+    reads(&an, &room, &after, "sau khi có máy mới").await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(read(&new, &room, &before).await, None);
+    assert_eq!(read(&new, &room, &after).await, None);
+    assert!(matches!(
+        new.send_text(&room, "x").await,
+        Err(BridgeError::NotVerified)
+    ));
+
+    assert!(
+        new.recover("EsTc 5rr1 4Jhp 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb")
+            .await
+            .is_err()
+    );
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Unverified);
+
+    new.recover(&recovery_key).await.unwrap();
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Verified);
+    reads(&new, &room, &before, "trước khi có máy mới").await;
+    reads(&new, &room, &after, "sau khi có máy mới").await;
+    let sent = new.send_text(&room, "từ máy mới").await.unwrap();
+    reads(&binh, &room, &sent, "từ máy mới").await;
+
+    let replaced = new.new_recovery_key().await.unwrap();
+    let third = server.device("an", "AN3").await;
+    assert!(third.recover(&recovery_key).await.is_err());
+    third.recover(&replaced).await.unwrap();
+    reads(&third, &room, &before, "trước khi có máy mới").await;
+}
+
+/// `new_shows`: the new device shows the code and the verified one scans it, or the other way round.
+async fn verify_with_qr(new_shows: bool) {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&an, &binh).await;
+    let before = binh.send_text(&room, "lịch sử").await.unwrap();
+    reads(&an, &room, &before, "lịch sử").await;
+
+    let new = server.device("an", "AN2").await;
+    let mut incoming = an.incoming_verifications();
+    let new_flow = new.request_verification().await.unwrap();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(20), incoming.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(request.device_id, "AN2");
+    let old_flow = request.accept().await.unwrap();
+    let methods = new_flow.ready().await.unwrap();
+    assert!(methods.iter().any(|method| method == "m.qr_code.scan.v1"));
+    assert!(!methods.iter().any(|method| method == "m.sas.v1"));
+    old_flow.ready().await.unwrap();
+
+    let (shower, scanner) = if new_shows {
+        (&new_flow, &old_flow)
+    } else {
+        (&old_flow, &new_flow)
+    };
+    let (code, shown) = shower.show_qr().await.unwrap();
+    assert!(matches!(
+        scanner.scan_qr(b"https://example.com").await,
+        Err(BridgeError::InvalidQrCode)
+    ));
+    let scanned = scanner.scan_qr(&code).await.unwrap();
+    shown.scanned().await.unwrap();
+    assert_ne!(
+        new.trust().await.unwrap(),
+        DeviceTrust::Verified,
+        "not before the user confirms the scan"
+    );
+    shown.confirm().await.unwrap();
+    shown.done().await.unwrap();
+    scanned.done().await.unwrap();
+
+    eventually("the new device is verified", || async {
+        new.trust().await.unwrap() == DeviceTrust::Verified
+    })
+    .await;
+    reads(&new, &room, &before, "lịch sử").await;
+    let sent = new.send_text(&room, "từ máy mới").await.unwrap();
+    reads(&binh, &room, &sent, "từ máy mới").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verified_device_scans_the_code_of_a_new_one() {
+    verify_with_qr(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_scans_the_code_of_a_verified_one() {
+    verify_with_qr(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resetting_the_identity_takes_authentication_and_unverifies_the_other_devices() {
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    let old_key = old.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+
+    let reset = new.reset_identity().await.unwrap();
+    let session = reset
+        .auth_session()
+        .unwrap()
+        .expect("the homeserver asks for authentication");
+    let new_key = new
+        .finish_reset(
+            reset,
+            json!({ "type": JWT_LOGIN, "session": session, "token": token("an") }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Verified);
+    assert_eq!(old.trust().await.unwrap(), DeviceTrust::Unverified);
+    assert!(old.recover(&old_key).await.is_err());
+    old.recover(&new_key).await.unwrap();
+    eventually("the old device is verified again", || async {
+        old.trust().await.unwrap() == DeviceTrust::Verified
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_keeps_its_identity_after_a_restart_and_its_store_is_encrypted() {
+    let server = Homeserver::start().await;
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let session = server.session("an", "AN1").await;
+    let an = server.open("AN1", "right").await.unwrap();
+    an.restore(session.clone()).await.unwrap();
+    an.start_sync();
+    an.create_identity().await.unwrap();
+    let room = encrypted_room(&an, &binh).await;
+    let message = binh
+        .send_text(&room, "bí mật không được nằm trên đĩa")
+        .await
+        .unwrap();
+    reads(&an, &room, &message, "bí mật không được nằm trên đĩa").await;
+    an.stop_sync().await;
+    drop(an);
+
+    assert!(server.open("AN1", "wrong").await.is_err());
+    for entry in std::fs::read_dir(server.store("AN1")).unwrap() {
+        // SQLite removes its write-ahead log when the last connection closes.
+        let Ok(bytes) = std::fs::read(entry.unwrap().path()) else {
+            continue;
+        };
+        for secret in ["bí mật không được", session.access_token.as_str()] {
+            assert!(
+                !bytes
+                    .windows(secret.len())
+                    .any(|window| window == secret.as_bytes())
+            );
+        }
+    }
+
+    let an = server.open("AN1", "right").await.unwrap();
+    an.restore(session).await.unwrap();
+    an.start_sync();
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
+    reads(&an, &room, &message, "bí mật không được nằm trên đĩa").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_invited_later_reads_the_history_shared_with_the_invitation() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    let chi = server.device("chi", "CHI1").await;
+    for device in [&an, &binh, &chi] {
+        device.create_identity().await.unwrap();
+    }
+    let room = encrypted_room(&an, &binh).await;
+    let before = an.send_text(&room, "trước khi Chi vào").await.unwrap();
+    reads(&binh, &room, &before, "trước khi Chi vào").await;
+    invite(&an, &chi, &room).await;
+    reads(&chi, &room, &before, "trước khi Chi vào").await;
+}

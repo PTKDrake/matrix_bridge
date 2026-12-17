@@ -1,0 +1,392 @@
+use std::{path::PathBuf, time::Duration};
+
+use matrix_sdk::{
+    AuthSession, Client, SessionMeta, SessionTokens,
+    authentication::matrix::MatrixSession,
+    config::SyncSettings,
+    deserialized_responses::{
+        DeviceLinkProblem, TimelineEventKind, VerificationLevel, VerificationState,
+    },
+    encryption::{
+        BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
+        recovery::IdentityResetHandle,
+    },
+    ruma::{
+        EventId, OwnedRoomId, RoomId, UserId,
+        api::client::{filter::FilterDefinition, uiaa::AuthData},
+        events::{room::message::RoomMessageEventContent, secret::request::SecretName},
+    },
+};
+use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
+use tokio::{sync::broadcast, task::JoinHandle};
+
+use crate::{
+    error::{BridgeError, Result, sdk},
+    verification::{IncomingVerification, listen},
+};
+
+/// Where the homeserver is, and where this device keeps its data.
+pub struct ClientConfig {
+    pub homeserver_url: String,
+    pub store_path: PathBuf,
+    /// Encrypts everything in `store_path`. The app keeps it in the Keychain or Keystore.
+    pub store_key: String,
+}
+
+/// A logged-in Matrix device. The app stores it in secure storage.
+#[derive(Clone)]
+pub struct Session {
+    pub user_id: String,
+    pub device_id: String,
+    pub access_token: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceTrust {
+    /// The account has no chat identity: this device may create it.
+    NoIdentity,
+    /// The account has an identity that has not signed this device.
+    Unverified,
+    Verified,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    /// The event in clear.
+    Content(serde_json::Value),
+    /// This device has no key for it, for now.
+    Undecryptable,
+    /// A device its owner did not sign sent it.
+    UntrustedDevice,
+}
+
+pub struct BridgeClient {
+    client: Client,
+    incoming: broadcast::Sender<IncomingVerification>,
+    sync: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl BridgeClient {
+    /// Opens the store. Room keys go only to devices their owner signed, so a device nobody verified cannot read.
+    ///
+    /// The SDK decrypts whatever it has keys for, and `message` refuses what an unsigned device sent. Asking the
+    /// SDK for signed senders would also drop, for good, the history a person not met before shares with an
+    /// invitation: it arrives before their devices are known.
+    pub async fn open(config: ClientConfig) -> Result<Self> {
+        let client = Client::builder()
+            .homeserver_url(config.homeserver_url)
+            .sqlite_store(config.store_path, Some(&config.store_key))
+            .with_room_key_recipient_strategy(CollectStrategy::IdentityBasedStrategy)
+            .with_decryption_settings(DecryptionSettings {
+                sender_device_trust_requirement: TrustRequirement::Untrusted,
+            })
+            .with_enable_share_history_on_invite(true)
+            .with_encryption_settings(EncryptionSettings {
+                // An identity is created only by `create_identity`, never as a side effect of logging in.
+                auto_enable_cross_signing: false,
+                auto_enable_backups: false,
+                backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
+            })
+            .build()
+            .await
+            .map_err(sdk)?;
+        let (incoming, _) = broadcast::channel(16);
+        listen(&client, incoming.clone());
+
+        Ok(Self {
+            client,
+            incoming,
+            sync: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// Continues the session of a device that is already logged in, new to this store or not.
+    pub async fn restore(&self, session: Session) -> Result<()> {
+        let session = MatrixSession {
+            meta: SessionMeta {
+                user_id: UserId::parse(session.user_id).map_err(sdk)?,
+                device_id: session.device_id.into(),
+            },
+            tokens: SessionTokens {
+                access_token: session.access_token,
+                refresh_token: None,
+            },
+        };
+        self.client
+            .restore_session(AuthSession::Matrix(session))
+            .await
+            .map_err(sdk)
+    }
+
+    /// Syncs until `stop_sync`. Errors, such as no network, are retried with a growing delay.
+    pub fn start_sync(&self) {
+        let mut running = self.sync.lock().expect("sync lock");
+        if running.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let client = self.client.clone();
+        *running = Some(tokio::spawn(async move {
+            let mut delay = Duration::from_millis(500);
+            let filter = FilterDefinition::with_lazy_loading();
+            let settings = SyncSettings::default()
+                .filter(filter.into())
+                .timeout(Duration::from_secs(25));
+            loop {
+                match client.sync_once(settings.clone()).await {
+                    Ok(_) => delay = Duration::from_millis(500),
+                    Err(_) => {
+                        tokio::time::sleep(delay).await;
+                        delay = (delay * 2).min(Duration::from_secs(30));
+                    }
+                }
+            }
+        }));
+    }
+
+    /// Returns whether it was syncing, once nothing of the last sync is running any more.
+    pub async fn stop_sync(&self) -> bool {
+        let task = self.sync.lock().expect("sync lock").take();
+        let Some(task) = task else { return false };
+        let syncing = !task.is_finished();
+        task.abort();
+        let _ = task.await;
+        syncing
+    }
+
+    /// Runs `change`, which replaces the identity, with no sync beside it. A sync that asked for the keys of the
+    /// account before the change and hears back after it would make the SDK drop the new private keys.
+    async fn without_sync<T>(&self, change: impl Future<Output = Result<T>>) -> Result<T> {
+        let syncing = self.stop_sync().await;
+        let result = change.await;
+        if syncing {
+            self.start_sync();
+        }
+        result
+    }
+
+    /// Asks the homeserver, so a device never creates a second identity because its own data is old.
+    pub async fn trust(&self) -> Result<DeviceTrust> {
+        let encryption = self.client.encryption();
+        encryption.wait_for_e2ee_initialization_tasks().await;
+        let user_id = self.client.user_id().ok_or(BridgeError::NotVerified)?;
+        if encryption
+            .request_user_identity(user_id)
+            .await
+            .map_err(sdk)?
+            .is_none()
+        {
+            return Ok(DeviceTrust::NoIdentity);
+        }
+        let device = encryption.get_own_device().await.map_err(sdk)?;
+        Ok(match device {
+            Some(device) if device.is_cross_signed_by_owner() => DeviceTrust::Verified,
+            _ => DeviceTrust::Unverified,
+        })
+    }
+
+    /// Creates the chat identity, secret storage and key backup of an account that has none, and returns the
+    /// recovery key.
+    pub async fn create_identity(&self) -> Result<String> {
+        if self.trust().await? != DeviceTrust::NoIdentity {
+            return Err(BridgeError::IdentityExists);
+        }
+        let encryption = self.client.encryption();
+        encryption
+            .bootstrap_cross_signing(None)
+            .await
+            .map_err(sdk)?;
+        self.enable_recovery().await
+    }
+
+    /// Makes a recovery key and checks that it opens the identity: a key that does not would lose the history
+    /// of whoever keeps it.
+    async fn enable_recovery(&self) -> Result<String> {
+        let encryption = self.client.encryption();
+        let complete = encryption
+            .cross_signing_status()
+            .await
+            .is_some_and(|status| status.is_complete());
+        if !complete {
+            return Err(BridgeError::IdentityIncomplete);
+        }
+        let key = encryption
+            .recovery()
+            .enable()
+            .wait_for_backups_to_upload()
+            .await
+            .map_err(sdk)?;
+        let store = encryption
+            .secret_storage()
+            .open_secret_store(&key)
+            .await
+            .map_err(sdk)?;
+        for name in [
+            SecretName::CrossSigningMasterKey,
+            SecretName::CrossSigningSelfSigningKey,
+            SecretName::CrossSigningUserSigningKey,
+            SecretName::RecoveryKey,
+        ] {
+            if store.get_secret(name).await.map_err(sdk)?.is_none() {
+                return Err(BridgeError::IdentityIncomplete);
+            }
+        }
+        Ok(key)
+    }
+
+    /// Verifies this device with the recovery key and gives it the keys of the history.
+    pub async fn recover(&self, recovery_key: &str) -> Result<()> {
+        // The identity must be known before its private keys can be imported.
+        if self.trust().await? == DeviceTrust::NoIdentity {
+            return Err(BridgeError::NoIdentity);
+        }
+        self.client
+            .encryption()
+            .recovery()
+            .recover(recovery_key)
+            .await
+            .map_err(sdk)
+    }
+
+    /// Replaces the recovery key; the old one stops working.
+    pub async fn new_recovery_key(&self) -> Result<String> {
+        self.require_verified().await?;
+        self.client
+            .encryption()
+            .recovery()
+            .reset_key()
+            .await
+            .map_err(sdk)
+    }
+
+    /// Starts replacing the identity of the account, which loses the history. The homeserver wants the user to
+    /// authenticate: answer `IdentityReset::auth_session` with `finish_reset`.
+    pub async fn reset_identity(&self) -> Result<IdentityReset> {
+        self.without_sync(async {
+            self.trust().await?;
+            let handle = self
+                .client
+                .encryption()
+                .recovery()
+                .reset_identity()
+                .await
+                .map_err(sdk)?;
+            Ok(IdentityReset { handle })
+        })
+        .await
+    }
+
+    /// Answers the challenge with `auth` (its `type`, `session` and the fields of that type), then makes a new
+    /// recovery key.
+    pub async fn finish_reset(
+        &self,
+        reset: IdentityReset,
+        auth: serde_json::Value,
+    ) -> Result<String> {
+        self.without_sync(async {
+            if let Some(handle) = &reset.handle {
+                let auth: AuthData = serde_json::from_value(auth).map_err(sdk)?;
+                handle.reset(auth).await.map_err(sdk)?;
+            }
+            self.enable_recovery().await
+        })
+        .await
+    }
+
+    pub async fn require_verified(&self) -> Result<()> {
+        match self.trust().await? {
+            DeviceTrust::Verified => Ok(()),
+            _ => Err(BridgeError::NotVerified),
+        }
+    }
+
+    /// Sends a text message; never in clear, and never from a device that is not verified.
+    pub async fn send_text(&self, room_id: &RoomId, body: &str) -> Result<String> {
+        self.require_verified().await?;
+        let room = self
+            .client
+            .get_room(room_id)
+            .ok_or(BridgeError::UnknownRoom)?;
+        if !room
+            .latest_encryption_state()
+            .await
+            .map_err(sdk)?
+            .is_encrypted()
+        {
+            return Err(BridgeError::RoomNotEncrypted);
+        }
+        let sent = room
+            .send(RoomMessageEventContent::text_plain(body))
+            .await
+            .map_err(sdk)?;
+        Ok(sent.response.event_id.to_string())
+    }
+
+    /// One message of a room as this device may show it.
+    pub async fn message(&self, room_id: &RoomId, event_id: &EventId) -> Result<Message> {
+        let room = self
+            .client
+            .get_room(room_id)
+            .ok_or(BridgeError::UnknownRoom)?;
+        let event = room.event(event_id, None).await.map_err(sdk)?;
+        let TimelineEventKind::Decrypted(decrypted) = &event.kind else {
+            return Ok(Message::Undecryptable);
+        };
+        let refused = matches!(
+            decrypted.encryption_info.verification_state,
+            VerificationState::Unverified(
+                VerificationLevel::UnsignedDevice
+                    | VerificationLevel::MismatchedSender
+                    | VerificationLevel::VerificationViolation
+                    | VerificationLevel::None(DeviceLinkProblem::MissingDevice)
+            )
+        );
+        if refused {
+            return Ok(Message::UntrustedDevice);
+        }
+        Ok(Message::Content(
+            event.raw().deserialize_as_unchecked().map_err(sdk)?,
+        ))
+    }
+
+    /// Invitations this device has received and not answered.
+    pub fn invitations(&self) -> Vec<OwnedRoomId> {
+        self.client
+            .invited_rooms()
+            .iter()
+            .map(|room| room.room_id().to_owned())
+            .collect()
+    }
+
+    /// Verification requests from other devices of the account.
+    pub fn incoming_verifications(&self) -> broadcast::Receiver<IncomingVerification> {
+        self.incoming.subscribe()
+    }
+
+    /// The client of the SDK, for what this library does not cover.
+    pub fn sdk(&self) -> &Client {
+        &self.client
+    }
+}
+
+impl Drop for BridgeClient {
+    fn drop(&mut self) {
+        if let Some(task) = self.sync.lock().expect("sync lock").take() {
+            task.abort();
+        }
+    }
+}
+
+pub struct IdentityReset {
+    handle: Option<IdentityResetHandle>,
+}
+
+impl IdentityReset {
+    /// The session of the homeserver's challenge; none when it asks for nothing.
+    pub fn auth_session(&self) -> Result<Option<String>> {
+        match self.handle.as_ref().map(IdentityResetHandle::auth_type) {
+            None => Ok(None),
+            Some(CrossSigningResetAuthType::Uiaa(info)) => Ok(Some(info.session().to_owned())),
+            Some(_) => Err(BridgeError::UnsupportedAuth),
+        }
+    }
+}

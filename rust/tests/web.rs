@@ -1,0 +1,216 @@
+//! The same account and rooms on this library and on matrix-js-sdk, as an app beside its web version.
+
+mod support;
+
+use std::process::Stdio;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use matrix_bridge::{BridgeClient, DeviceTrust};
+use serde_json::{Value, json};
+use support::{Homeserver, encrypted_room, eventually, reads};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Mutex,
+};
+
+struct Web {
+    _process: Child,
+    pipes: Mutex<(ChildStdin, Lines<BufReader<ChildStdout>>)>,
+}
+
+impl Web {
+    async fn start(server: &Homeserver, user: &str, device_id: &str) -> Self {
+        let mut process = Command::new("node")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../interop/peer.mjs"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = process.stdin.take().unwrap();
+        let output = BufReader::new(process.stdout.take().unwrap()).lines();
+        let web = Self {
+            _process: process,
+            pipes: Mutex::new((input, output)),
+        };
+        let session = server.session(user, device_id).await;
+        web.call(
+            "login",
+            json!({
+                "accessToken": session.access_token, "deviceId": session.device_id,
+                "url": server.url, "userId": session.user_id,
+            }),
+        )
+        .await;
+        web
+    }
+
+    async fn call(&self, command: &str, args: Value) -> Value {
+        self.ask(command, args)
+            .await
+            .unwrap_or_else(|error| panic!("web {command}: {error}"))
+    }
+
+    async fn ask(&self, command: &str, mut args: Value) -> Result<Value, String> {
+        args["command"] = json!(command);
+        let mut pipes = self.pipes.lock().await;
+        pipes
+            .0
+            .write_all(format!("{args}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = pipes
+            .1
+            .next_line()
+            .await
+            .unwrap()
+            .expect("the web device stopped");
+        let mut answer: Value = serde_json::from_str(&line).unwrap();
+        match answer.get("error") {
+            Some(error) => Err(error.as_str().unwrap().to_owned()),
+            None => Ok(answer["ok"].take()),
+        }
+    }
+
+    async fn reads(&self, room: &str, event: &str, text: &str) {
+        eventually(&format!("the web reads \"{text}\""), || async {
+            self.call("read", json!({ "roomId": room, "eventId": event }))
+                .await
+                == json!(text)
+        })
+        .await;
+    }
+
+    async fn send(&self, room: &str, body: &str) -> String {
+        self.call("send", json!({ "roomId": room, "body": body }))
+            .await
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+async fn verified(app: &BridgeClient) {
+    eventually("the app is verified", || async {
+        app.trust().await.unwrap() == DeviceTrust::Verified
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recovery_key_of_the_web_opens_the_app() {
+    let server = Homeserver::start().await;
+    let web = Web::start(&server, "an", "WEB1").await;
+    let key = web.call("createIdentity", json!({})).await;
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let chi = server.device("an", "APP0").await;
+    chi.recover(key.as_str().unwrap()).await.unwrap();
+    verified(&chi).await;
+    let room = encrypted_room(&chi, &binh).await;
+    let history = web.send(room.as_str(), "từ web").await;
+    reads(&binh, &room, &history, "từ web").await;
+
+    let app = server.device("an", "APP1").await;
+    assert_eq!(app.trust().await.unwrap(), DeviceTrust::Unverified);
+    app.recover(key.as_str().unwrap()).await.unwrap();
+    verified(&app).await;
+    reads(&app, &room, &history, "từ web").await;
+    let sent = app.send_text(&room, "từ app").await.unwrap();
+    web.reads(room.as_str(), &sent, "từ app").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recovery_key_of_the_app_opens_the_web() {
+    let server = Homeserver::start().await;
+    let (app, binh) = (
+        server.device("an", "APP1").await,
+        server.device("binh", "BINH1").await,
+    );
+    let key = app.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&app, &binh).await;
+    let history = binh.send_text(&room, "lịch sử").await.unwrap();
+    reads(&app, &room, &history, "lịch sử").await;
+
+    let web = Web::start(&server, "an", "WEB1").await;
+    assert_eq!(web.call("verified", json!({})).await, json!(false));
+    assert!(
+        web.ask("send", json!({ "roomId": room, "body": "x" }))
+            .await
+            .is_err()
+    );
+    web.call("recover", json!({ "recoveryKey": key })).await;
+    assert_eq!(web.call("verified", json!({})).await, json!(true));
+    web.reads(room.as_str(), &history, "lịch sử").await;
+    let sent = web.send(room.as_str(), "từ web").await;
+    reads(&app, &room, &sent, "từ web").await;
+    reads(&binh, &room, &sent, "từ web").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_scans_the_code_of_a_new_web() {
+    let server = Homeserver::start().await;
+    let (app, binh) = (
+        server.device("an", "APP1").await,
+        server.device("binh", "BINH1").await,
+    );
+    app.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&app, &binh).await;
+    let history = binh.send_text(&room, "lịch sử").await.unwrap();
+    reads(&app, &room, &history, "lịch sử").await;
+
+    let web = Web::start(&server, "an", "WEB1").await;
+    let mut incoming = app.incoming_verifications();
+    let accept = async {
+        let request = incoming.recv().await.unwrap();
+        assert_eq!(request.device_id, "WEB1");
+        request.accept().await.unwrap()
+    };
+    let (code, flow) = tokio::join!(web.call("requestVerification", json!({})), accept);
+    flow.ready().await.unwrap();
+    let scanned = flow
+        .scan_qr(&STANDARD.decode(code.as_str().unwrap()).unwrap())
+        .await
+        .unwrap();
+    web.call("confirmScan", json!({})).await;
+    scanned.done().await.unwrap();
+
+    eventually("the web is verified", || async {
+        web.call("verified", json!({})).await == json!(true)
+    })
+    .await;
+    web.reads(room.as_str(), &history, "lịch sử").await;
+    let sent = web.send(room.as_str(), "từ web").await;
+    reads(&binh, &room, &sent, "từ web").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_app_scans_the_code_of_a_verified_web() {
+    let server = Homeserver::start().await;
+    let web = Web::start(&server, "an", "WEB1").await;
+    web.call("createIdentity", json!({})).await;
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+
+    let app = server.device("an", "APP1").await;
+    let flow = app.request_verification().await.unwrap();
+    let code = web.call("acceptVerification", json!({})).await;
+    let methods = flow.ready().await.unwrap();
+    assert!(!methods.iter().any(|method| method == "m.qr_code.scan.v1"));
+    let scanned = flow
+        .scan_qr(&STANDARD.decode(code.as_str().unwrap()).unwrap())
+        .await
+        .unwrap();
+    web.call("confirmScan", json!({})).await;
+    scanned.done().await.unwrap();
+    verified(&app).await;
+
+    let room = encrypted_room(&app, &binh).await;
+    let sent = web.send(room.as_str(), "từ web").await;
+    reads(&app, &room, &sent, "từ web").await;
+    let answer = app.send_text(&room, "từ app").await.unwrap();
+    web.reads(room.as_str(), &answer, "từ app").await;
+}
