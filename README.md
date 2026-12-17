@@ -39,6 +39,8 @@ flutter drive --profile --driver test_driver/integration_test.dart --target inte
 
 Use `--profile`: opening the encrypted store takes seconds in a debug build.
 
+CI (`.github/workflows/ci.yml`) runs these, then builds the Android example in release and reports its size. Run it by hand with "Build for iOS" to build for iOS as well.
+
 ## Things to know
 
 - **Trust of senders.** The SDK is asked to decrypt everything, and `message` refuses what an unsigned device sent. Code that reads events through `sdk()` must check this itself. The stricter SDK setting loses the history shared with an invitation when the inviter was not met before.
