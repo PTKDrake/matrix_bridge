@@ -12,6 +12,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [dependencies]
 matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "bundled-sqlite", "qrcode", "rustls-aws-lc-rs"] }
 matrix-sdk-base = { version = "=0.20.0", default-features = false, features = ["e2e-encryption"] }
+flutter_rust_bridge = "=2.13.0"
 futures-util = "0.3"
 serde_json = "1"
 thiserror = "2"
@@ -24,6 +25,9 @@ sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["process", "io-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [profile.release]
 lto = "fat"

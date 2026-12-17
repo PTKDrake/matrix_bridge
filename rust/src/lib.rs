@@ -3,8 +3,10 @@
 //! It owns the Matrix session, the encrypted store and the identity of the device. It knows nothing about the
 //! app around it: where credentials come from, what a device is called and what the screens say are the app's.
 
+pub mod api;
 mod client;
 mod error;
+mod frb_generated;
 mod verification;
 
 pub use client::{BridgeClient, ClientConfig, DeviceTrust, IdentityReset, Message, Session};
