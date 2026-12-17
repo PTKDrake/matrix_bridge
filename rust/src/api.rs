@@ -1,9 +1,13 @@
 //! What Dart sees. Everything here is a thin cover over the crate, which is tested on its own.
 
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, LazyLock, Weak},
+};
 
 use flutter_rust_bridge::frb;
-use matrix_sdk::ruma::{EventId, RoomId};
+use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use tokio::runtime::Handle;
 
 use crate::{
@@ -26,6 +30,9 @@ pub enum MatrixErrorKind {
     NotVerified,
     RoomNotEncrypted,
     UnknownRoom,
+    NotJoined,
+    InvalidRoomKeys,
+    OtherSession,
     UnsupportedVerification,
     VerificationCancelled,
     InvalidQrCode,
@@ -50,6 +57,9 @@ impl From<BridgeError> for MatrixException {
             BridgeError::NotVerified => MatrixErrorKind::NotVerified,
             BridgeError::RoomNotEncrypted => MatrixErrorKind::RoomNotEncrypted,
             BridgeError::UnknownRoom => MatrixErrorKind::UnknownRoom,
+            BridgeError::NotJoined => MatrixErrorKind::NotJoined,
+            BridgeError::OtherSession => MatrixErrorKind::OtherSession,
+            BridgeError::InvalidRoomKeys => MatrixErrorKind::InvalidRoomKeys,
             BridgeError::UnsupportedVerification => MatrixErrorKind::UnsupportedVerification,
             BridgeError::VerificationCancelled(_) => MatrixErrorKind::VerificationCancelled,
             BridgeError::InvalidQrCode => MatrixErrorKind::InvalidQrCode,
@@ -87,12 +97,32 @@ pub struct MatrixMessage {
     pub event: Option<String>,
 }
 
+fn shown(message: Message) -> MatrixMessage {
+    let (state, event) = match message {
+        Message::Content(event) => (MatrixMessageState::Readable, Some(event.to_string())),
+        Message::Undecryptable => (MatrixMessageState::Undecryptable, None),
+        Message::UntrustedDevice => (MatrixMessageState::UntrustedDevice, None),
+    };
+    MatrixMessage { state, event }
+}
+
 /// One chat device, with its session and encrypted store.
+///
+/// Opening a store that is already open in this process, as from the isolate of a push in the background,
+/// gives the same device: a store must have one client per process.
 #[frb(opaque)]
 pub struct MatrixDevice {
-    client: Option<BridgeClient>,
+    client: Option<Arc<BridgeClient>>,
     runtime: Handle,
 }
+
+struct OpenStore {
+    key: String,
+    client: Weak<BridgeClient>,
+}
+
+static OPEN_STORES: LazyLock<tokio::sync::Mutex<HashMap<PathBuf, OpenStore>>> =
+    LazyLock::new(Default::default);
 
 /// Dart's garbage collector drops the device on a thread of its own, where the stores cannot close.
 impl Drop for MatrixDevice {
@@ -114,13 +144,34 @@ impl MatrixDevice {
         store_path: String,
         store_key: String,
     ) -> Answer<MatrixDevice> {
-        let config = ClientConfig {
-            homeserver_url,
-            store_path: PathBuf::from(store_path),
-            store_key,
+        let store_path = PathBuf::from(store_path);
+        let mut open = OPEN_STORES.lock().await;
+        open.retain(|_, store| store.client.strong_count() > 0);
+        let client = match open.get(&store_path) {
+            Some(store) if store.key != store_key => {
+                return Err(MatrixException {
+                    kind: MatrixErrorKind::Other,
+                    message: "the store is open with another key".to_owned(),
+                });
+            }
+            Some(store) => store.client.upgrade().expect("only stores in use are kept"),
+            None => {
+                let config = ClientConfig {
+                    homeserver_url,
+                    store_path: store_path.clone(),
+                    store_key: store_key.clone(),
+                };
+                let client = Arc::new(BridgeClient::open(config).await?);
+                let store = OpenStore {
+                    key: store_key,
+                    client: Arc::downgrade(&client),
+                };
+                open.insert(store_path, store);
+                client
+            }
         };
         Ok(Self {
-            client: Some(BridgeClient::open(config).await?),
+            client: Some(client),
             runtime: Handle::current(),
         })
     }
@@ -191,12 +242,70 @@ impl MatrixDevice {
     pub async fn message(&self, room_id: String, event_id: String) -> Answer<MatrixMessage> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         let event_id = EventId::parse(event_id).map_err(invalid)?;
-        let (state, event) = match self.client().message(&room_id, &event_id).await? {
-            Message::Content(event) => (MatrixMessageState::Readable, Some(event.to_string())),
-            Message::Undecryptable => (MatrixMessageState::Undecryptable, None),
-            Message::UntrustedDevice => (MatrixMessageState::UntrustedDevice, None),
-        };
-        Ok(MatrixMessage { state, event })
+        Ok(shown(self.client().message(&room_id, &event_id).await?))
+    }
+
+    /// A message a push announced, waiting a few seconds for its key if this device has none yet.
+    pub async fn notification(&self, room_id: String, event_id: String) -> Answer<MatrixMessage> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let event_id = EventId::parse(event_id).map_err(invalid)?;
+        Ok(shown(
+            self.client().notification(&room_id, &event_id).await?,
+        ))
+    }
+
+    /// Joins a room the user was invited to, with the history shared with the invitation.
+    pub async fn join(&self, room_id: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().join(&room_id).await?)
+    }
+
+    /// The content of a state event with an empty state key, as JSON.
+    pub async fn room_state(&self, room_id: String, event_type: String) -> Answer<Option<String>> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self
+            .client()
+            .room_state(&room_id, &event_type)
+            .await?
+            .map(|content| content.to_string()))
+    }
+
+    pub async fn may_invite(&self, room_id: String, user_id: String) -> Answer<bool> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let user_id = UserId::parse(user_id).map_err(invalid)?;
+        Ok(self.client().may_invite(&room_id, &user_id).await?)
+    }
+
+    /// `keys` is a JSON list in the format of a key export, all of the room. Returns how many were new.
+    pub async fn import_room_keys(&self, room_id: String, keys: String) -> Answer<u32> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let keys: Vec<serde_json::Value> = serde_json::from_str(&keys).map_err(invalid)?;
+        let imported = self.client().import_room_keys(&room_id, keys).await?;
+        Ok(u32::try_from(imported).unwrap_or(u32::MAX))
+    }
+
+    /// Encrypted to-device messages from devices their owners signed, until Dart stops listening.
+    pub async fn signed_to_device(&self, sink: StreamSink<MatrixToDevice>) {
+        let mut messages = self.client().signed_to_device();
+        self.runtime.spawn(async move {
+            loop {
+                match messages.recv().await {
+                    Ok(message) => {
+                        let message = MatrixToDevice {
+                            event_type: message.event_type,
+                            sender: message.sender.to_string(),
+                            device_id: message.device_id.to_string(),
+                            content: message.content.to_string(),
+                        };
+                        if sink.add(message).is_err() {
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
     }
 
     pub async fn request_verification(&self) -> Answer<MatrixVerification> {
@@ -216,6 +325,16 @@ impl MatrixDevice {
             }
         });
     }
+}
+
+/// A to-device message that arrived encrypted from a device its owner signed.
+#[derive(Debug, Clone)]
+pub struct MatrixToDevice {
+    pub event_type: String,
+    pub sender: String,
+    pub device_id: String,
+    /// As JSON.
+    pub content: String,
 }
 
 #[frb(opaque)]

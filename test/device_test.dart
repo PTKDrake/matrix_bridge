@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -11,8 +12,7 @@ const _secret = 'matrix-bridge-test-secret-that-is-long-enough';
 const _loginType = 'org.matrix.login.jwt';
 
 String _token(String user) {
-  String encode(List<int> bytes) =>
-      base64Url.encode(bytes).replaceAll('=', '');
+  String encode(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   final unsigned = [
     {'alg': 'HS256', 'typ': 'JWT'},
@@ -21,6 +21,48 @@ String _token(String user) {
   final mac = Hmac(sha256, utf8.encode(_secret)).convert(utf8.encode(unsigned));
   return '$unsigned.${encode(mac.bytes)}';
 }
+
+/// What an isolate of its own sees of a store open in the main one. Top-level, so the closure carries
+/// nothing of the test but its arguments.
+Future<List<String>> Function() _inBackground(
+  String library,
+  String url,
+  String store,
+) => () async {
+  await RustLib.init(externalLibrary: ExternalLibrary.open(library));
+  final results = <String>[];
+  try {
+    await MatrixDevice.open(
+      homeserverUrl: url,
+      storePath: store,
+      storeKey: 'another key',
+    );
+  } on MatrixException catch (error) {
+    results.add(error.message);
+  }
+  final background = await MatrixDevice.open(
+    homeserverUrl: url,
+    storePath: store,
+    storeKey: 'store key',
+  );
+  await background.restore(
+    userId: '@em:bridge.test',
+    deviceId: 'EM1',
+    accessToken: 'not used again',
+  );
+  results.add((await background.trust()).name);
+  try {
+    await background.restore(
+      userId: '@em:bridge.test',
+      deviceId: 'EM2',
+      accessToken: 'not used again',
+    );
+  } on MatrixException catch (error) {
+    results.add(error.kind.name);
+  }
+  background.dispose();
+  return results;
+};
 
 void main() {
   late Directory data;
@@ -147,9 +189,50 @@ require_exp = true
     await shown.scanned();
     await shown.confirm();
     await Future.wait([shown.done(), scanned.done()]);
-    for (var i = 0; i < 40 && await fresh.trust() != MatrixTrust.verified; i++) {
+    for (
+      var i = 0;
+      i < 40 && await fresh.trust() != MatrixTrust.verified;
+      i++
+    ) {
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
     expect(await fresh.trust(), MatrixTrust.verified);
+  });
+
+  test('keys of no room, or of another room, are refused', () async {
+    final an = await device('chi', 'CHI1');
+    for (final keys in [
+      '[]',
+      '[{"algorithm": "m.megolm.v1.aes-sha2", "room_id": "!other:bridge.test"}]',
+    ]) {
+      await expectLater(
+        an.importRoomKeys(roomId: '!x:bridge.test', keys: keys),
+        throwsA(
+          isA<MatrixException>().having(
+            (error) => error.kind,
+            'kind',
+            MatrixErrorKind.invalidRoomKeys,
+          ),
+        ),
+      );
+    }
+  });
+
+  test('another isolate opening the store gets the same device', () async {
+    final main = await device('em', 'EM1');
+    await main.createIdentity();
+    final store = '${data.path}/EM1';
+    final library = File(
+      'rust/target/release/libmatrix_bridge.so',
+    ).absolute.path;
+
+    // As the isolate Firebase starts for a push while the app runs in the background.
+    final seen = await Isolate.run(_inBackground(library, url, store));
+    expect(seen, [
+      'the store is open with another key',
+      'verified',
+      'otherSession',
+    ]);
+    expect(await main.trust(), MatrixTrust.verified);
   });
 }

@@ -64,7 +64,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 308622230;
+  int get rustContentHash => -2100320670;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -86,8 +86,25 @@ abstract class RustLibApi extends BaseApi {
     required String auth,
   });
 
+  Future<int> crateApiMatrixDeviceImportRoomKeys({
+    required MatrixDevice that,
+    required String roomId,
+    required String keys,
+  });
+
   Stream<MatrixVerificationRequest> crateApiMatrixDeviceIncomingVerifications({
     required MatrixDevice that,
+  });
+
+  Future<void> crateApiMatrixDeviceJoin({
+    required MatrixDevice that,
+    required String roomId,
+  });
+
+  Future<bool> crateApiMatrixDeviceMayInvite({
+    required MatrixDevice that,
+    required String roomId,
+    required String userId,
   });
 
   Future<MatrixMessage> crateApiMatrixDeviceMessage({
@@ -98,6 +115,12 @@ abstract class RustLibApi extends BaseApi {
 
   Future<String> crateApiMatrixDeviceNewRecoveryKey({
     required MatrixDevice that,
+  });
+
+  Future<MatrixMessage> crateApiMatrixDeviceNotification({
+    required MatrixDevice that,
+    required String roomId,
+    required String eventId,
   });
 
   Future<MatrixDevice> crateApiMatrixDeviceOpen({
@@ -126,10 +149,20 @@ abstract class RustLibApi extends BaseApi {
     required String accessToken,
   });
 
+  Future<String?> crateApiMatrixDeviceRoomState({
+    required MatrixDevice that,
+    required String roomId,
+    required String eventType,
+  });
+
   Future<String> crateApiMatrixDeviceSendText({
     required MatrixDevice that,
     required String roomId,
     required String body,
+  });
+
+  Stream<MatrixToDevice> crateApiMatrixDeviceSignedToDevice({
+    required MatrixDevice that,
   });
 
   Future<void> crateApiMatrixDeviceStartSync({required MatrixDevice that});
@@ -311,6 +344,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<int> crateApiMatrixDeviceImportRoomKeys({
+    required MatrixDevice that,
+    required String roomId,
+    required String keys,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
+            that,
+            serializer,
+          );
+          sse_encode_String(roomId, serializer);
+          sse_encode_String(keys, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 3,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_u_32,
+          decodeErrorData: sse_decode_matrix_exception,
+        ),
+        constMeta: kCrateApiMatrixDeviceImportRoomKeysConstMeta,
+        argValues: [that, roomId, keys],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMatrixDeviceImportRoomKeysConstMeta =>
+      const TaskConstMeta(
+        debugName: "MatrixDevice_import_room_keys",
+        argNames: ["that", "roomId", "keys"],
+      );
+
+  @override
   Stream<MatrixVerificationRequest> crateApiMatrixDeviceIncomingVerifications({
     required MatrixDevice that,
   }) {
@@ -331,7 +404,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 3,
+              funcId: 4,
               port: port_,
             );
           },
@@ -355,6 +428,83 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMatrixDeviceJoin({
+    required MatrixDevice that,
+    required String roomId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
+            that,
+            serializer,
+          );
+          sse_encode_String(roomId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 5,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_matrix_exception,
+        ),
+        constMeta: kCrateApiMatrixDeviceJoinConstMeta,
+        argValues: [that, roomId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMatrixDeviceJoinConstMeta => const TaskConstMeta(
+    debugName: "MatrixDevice_join",
+    argNames: ["that", "roomId"],
+  );
+
+  @override
+  Future<bool> crateApiMatrixDeviceMayInvite({
+    required MatrixDevice that,
+    required String roomId,
+    required String userId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
+            that,
+            serializer,
+          );
+          sse_encode_String(roomId, serializer);
+          sse_encode_String(userId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_matrix_exception,
+        ),
+        constMeta: kCrateApiMatrixDeviceMayInviteConstMeta,
+        argValues: [that, roomId, userId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMatrixDeviceMayInviteConstMeta =>
+      const TaskConstMeta(
+        debugName: "MatrixDevice_may_invite",
+        argNames: ["that", "roomId", "userId"],
+      );
+
+  @override
   Future<MatrixMessage> crateApiMatrixDeviceMessage({
     required MatrixDevice that,
     required String roomId,
@@ -373,7 +523,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 7,
             port: port_,
           );
         },
@@ -409,7 +559,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 8,
             port: port_,
           );
         },
@@ -431,6 +581,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<MatrixMessage> crateApiMatrixDeviceNotification({
+    required MatrixDevice that,
+    required String roomId,
+    required String eventId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
+            that,
+            serializer,
+          );
+          sse_encode_String(roomId, serializer);
+          sse_encode_String(eventId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_matrix_message,
+          decodeErrorData: sse_decode_matrix_exception,
+        ),
+        constMeta: kCrateApiMatrixDeviceNotificationConstMeta,
+        argValues: [that, roomId, eventId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMatrixDeviceNotificationConstMeta =>
+      const TaskConstMeta(
+        debugName: "MatrixDevice_notification",
+        argNames: ["that", "roomId", "eventId"],
+      );
+
+  @override
   Future<MatrixDevice> crateApiMatrixDeviceOpen({
     required String homeserverUrl,
     required String storePath,
@@ -446,7 +636,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 10,
             port: port_,
           );
         },
@@ -484,7 +674,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 11,
             port: port_,
           );
         },
@@ -520,7 +710,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 12,
             port: port_,
           );
         },
@@ -557,7 +747,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 13,
             port: port_,
           );
         },
@@ -600,7 +790,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 14,
             port: port_,
           );
         },
@@ -622,6 +812,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<String?> crateApiMatrixDeviceRoomState({
+    required MatrixDevice that,
+    required String roomId,
+    required String eventType,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
+            that,
+            serializer,
+          );
+          sse_encode_String(roomId, serializer);
+          sse_encode_String(eventType, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 15,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: sse_decode_matrix_exception,
+        ),
+        constMeta: kCrateApiMatrixDeviceRoomStateConstMeta,
+        argValues: [that, roomId, eventType],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMatrixDeviceRoomStateConstMeta =>
+      const TaskConstMeta(
+        debugName: "MatrixDevice_room_state",
+        argNames: ["that", "roomId", "eventType"],
+      );
+
+  @override
   Future<String> crateApiMatrixDeviceSendText({
     required MatrixDevice that,
     required String roomId,
@@ -640,7 +870,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 16,
             port: port_,
           );
         },
@@ -662,6 +892,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Stream<MatrixToDevice> crateApiMatrixDeviceSignedToDevice({
+    required MatrixDevice that,
+  }) {
+    final sink = RustStreamSink<MatrixToDevice>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
+              that,
+              serializer,
+            );
+            sse_encode_StreamSink_matrix_to_device_Sse(sink, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 17,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: null,
+          ),
+          constMeta: kCrateApiMatrixDeviceSignedToDeviceConstMeta,
+          argValues: [that, sink],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return sink.stream;
+  }
+
+  TaskConstMeta get kCrateApiMatrixDeviceSignedToDeviceConstMeta =>
+      const TaskConstMeta(
+        debugName: "MatrixDevice_signed_to_device",
+        argNames: ["that", "sink"],
+      );
+
+  @override
   Future<void> crateApiMatrixDeviceStartSync({required MatrixDevice that}) {
     return handler.executeNormal(
       NormalTask(
@@ -674,7 +945,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 18,
             port: port_,
           );
         },
@@ -708,7 +979,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 19,
             port: port_,
           );
         },
@@ -742,7 +1013,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 20,
             port: port_,
           );
         },
@@ -772,7 +1043,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_String,
@@ -801,7 +1072,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
@@ -830,7 +1101,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 23,
             port: port_,
           );
         },
@@ -861,7 +1132,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 24,
             port: port_,
           );
         },
@@ -892,7 +1163,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 25,
             port: port_,
           );
         },
@@ -925,7 +1196,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 26,
             port: port_,
           );
         },
@@ -962,7 +1233,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 27,
             port: port_,
           );
         },
@@ -995,7 +1266,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1029,7 +1300,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1065,7 +1336,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1103,7 +1374,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1140,7 +1411,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1359,9 +1630,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RustStreamSink<MatrixToDevice> dco_decode_StreamSink_matrix_to_device_Sse(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    throw UnimplementedError();
+  }
+
+  @protected
   String dco_decode_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as String;
+  }
+
+  @protected
+  bool dco_decode_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
   }
 
   @protected
@@ -1425,6 +1710,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MatrixToDevice dco_decode_matrix_to_device(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return MatrixToDevice(
+      eventType: dco_decode_String(arr[0]),
+      sender: dco_decode_String(arr[1]),
+      deviceId: dco_decode_String(arr[2]),
+      content: dco_decode_String(arr[3]),
+    );
+  }
+
+  @protected
   MatrixTrust dco_decode_matrix_trust(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return MatrixTrust.values[raw as int];
@@ -1434,6 +1733,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   String? dco_decode_opt_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  int dco_decode_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
   }
 
   @protected
@@ -1651,10 +1956,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RustStreamSink<MatrixToDevice> sse_decode_StreamSink_matrix_to_device_Sse(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    throw UnimplementedError('Unreachable ()');
+  }
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_list_prim_u_8_strict(deserializer);
     return utf8.decoder.convert(inner);
+  }
+
+  @protected
+  bool sse_decode_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint8() != 0;
   }
 
   @protected
@@ -1722,6 +2041,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MatrixToDevice sse_decode_matrix_to_device(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_eventType = sse_decode_String(deserializer);
+    var var_sender = sse_decode_String(deserializer);
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_content = sse_decode_String(deserializer);
+    return MatrixToDevice(
+      eventType: var_eventType,
+      sender: var_sender,
+      deviceId: var_deviceId,
+      content: var_content,
+    );
+  }
+
+  @protected
   MatrixTrust sse_decode_matrix_trust(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
@@ -1740,6 +2074,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int sse_decode_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint32();
+  }
+
+  @protected
   int sse_decode_u_8(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8();
@@ -1754,12 +2094,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BigInt sse_decode_usize(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getBigUint64();
-  }
-
-  @protected
-  bool sse_decode_bool(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return deserializer.buffer.getUint8() != 0;
   }
 
   @protected
@@ -1986,9 +2320,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_StreamSink_matrix_to_device_Sse(
+    RustStreamSink<MatrixToDevice> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(
+      self.setupAndSerialize(
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_matrix_to_device,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+      ),
+      serializer,
+    );
+  }
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_prim_u_8_strict(utf8.encoder.convert(self), serializer);
+  }
+
+  @protected
+  void sse_encode_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint8(self ? 1 : 0);
   }
 
   @protected
@@ -2064,6 +2421,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_matrix_to_device(
+    MatrixToDevice self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.eventType, serializer);
+    sse_encode_String(self.sender, serializer);
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_String(self.content, serializer);
+  }
+
+  @protected
   void sse_encode_matrix_trust(MatrixTrust self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
@@ -2077,6 +2446,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     if (self != null) {
       sse_encode_String(self, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_u_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint32(self);
   }
 
   @protected
@@ -2094,12 +2469,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_usize(BigInt self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putBigUint64(self);
-  }
-
-  @protected
-  void sse_encode_bool(bool self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    serializer.buffer.putUint8(self ? 1 : 0);
   }
 }
 
@@ -2136,11 +2505,30 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
     auth: auth,
   );
 
+  /// `keys` is a JSON list in the format of a key export, all of the room. Returns how many were new.
+  Future<int> importRoomKeys({required String roomId, required String keys}) =>
+      RustLib.instance.api.crateApiMatrixDeviceImportRoomKeys(
+        that: this,
+        roomId: roomId,
+        keys: keys,
+      );
+
   /// Requests from other devices of the account, until Dart stops listening.
   Stream<MatrixVerificationRequest> incomingVerifications() => RustLib
       .instance
       .api
       .crateApiMatrixDeviceIncomingVerifications(that: this);
+
+  /// Joins a room the user was invited to, with the history shared with the invitation.
+  Future<void> join({required String roomId}) =>
+      RustLib.instance.api.crateApiMatrixDeviceJoin(that: this, roomId: roomId);
+
+  Future<bool> mayInvite({required String roomId, required String userId}) =>
+      RustLib.instance.api.crateApiMatrixDeviceMayInvite(
+        that: this,
+        roomId: roomId,
+        userId: userId,
+      );
 
   Future<MatrixMessage> message({
     required String roomId,
@@ -2153,6 +2541,16 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
 
   Future<String> newRecoveryKey() =>
       RustLib.instance.api.crateApiMatrixDeviceNewRecoveryKey(that: this);
+
+  /// A message a push announced, waiting a few seconds for its key if this device has none yet.
+  Future<MatrixMessage> notification({
+    required String roomId,
+    required String eventId,
+  }) => RustLib.instance.api.crateApiMatrixDeviceNotification(
+    that: this,
+    roomId: roomId,
+    eventId: eventId,
+  );
 
   Future<void> recover({required String recoveryKey}) => RustLib.instance.api
       .crateApiMatrixDeviceRecover(that: this, recoveryKey: recoveryKey);
@@ -2174,6 +2572,16 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
     accessToken: accessToken,
   );
 
+  /// The content of a state event with an empty state key, as JSON.
+  Future<String?> roomState({
+    required String roomId,
+    required String eventType,
+  }) => RustLib.instance.api.crateApiMatrixDeviceRoomState(
+    that: this,
+    roomId: roomId,
+    eventType: eventType,
+  );
+
   /// Returns the event ID.
   Future<String> sendText({required String roomId, required String body}) =>
       RustLib.instance.api.crateApiMatrixDeviceSendText(
@@ -2181,6 +2589,10 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
         roomId: roomId,
         body: body,
       );
+
+  /// Encrypted to-device messages from devices their owners signed, until Dart stops listening.
+  Stream<MatrixToDevice> signedToDevice() =>
+      RustLib.instance.api.crateApiMatrixDeviceSignedToDevice(that: this);
 
   Future<void> startSync() =>
       RustLib.instance.api.crateApiMatrixDeviceStartSync(that: this);

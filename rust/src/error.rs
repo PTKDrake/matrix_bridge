@@ -12,6 +12,12 @@ pub enum BridgeError {
     RoomNotEncrypted,
     #[error("the room is not known to this device")]
     UnknownRoom,
+    #[error("the client already runs another session")]
+    OtherSession,
+    #[error("this device has not joined the room")]
+    NotJoined,
+    #[error("the room keys are malformed, or not all of the room")]
+    InvalidRoomKeys,
     #[error("the other device cannot do this kind of verification")]
     UnsupportedVerification,
     #[error("the verification was cancelled: {0}")]

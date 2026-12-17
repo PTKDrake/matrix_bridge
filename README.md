@@ -2,7 +2,7 @@
 
 Encrypted Matrix chat for Flutter (Android and iOS) over [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk), through [flutter_rust_bridge](https://github.com/fzyzcjy/flutter_rust_bridge).
 
-It covers what an app beside a matrix-js-sdk web client needs: continuing a session its backend made, an encrypted store, the chat identity, recovery keys, QR verification in both directions, resetting the identity and sending text. It knows nothing about the app around it.
+It covers what an app beside a matrix-js-sdk web client needs: continuing a session its backend made, an encrypted store, the chat identity, recovery keys, QR verification in both directions, resetting the identity, sending text, the history shared on invite, and decrypting the message a push announces. For history an app shares its own way, it gives to-device messages from signed devices, room state, invite rights and key import, and leaves the rules to the app. It knows nothing about the app around it.
 
 Status: a first version, not used in production. Rooms, timelines, media and push are not covered yet; Rust code can reach the SDK with `BridgeClient::sdk`.
 
@@ -47,11 +47,15 @@ Use `--profile`: opening the encrypted store takes seconds in a debug build.
 - **HTTPS on Android.** Certificates are checked by Android's own trust store. The plugin sets this up before Dart runs, and its Kotlin part comes from the Maven repository of `rustls-platform-verifier` on GitHub, so the first Android build needs to reach it.
 - **Logs.** Nothing native is logged. The default logger of flutter_rust_bridge is left out on purpose: it writes every request to logcat, in release builds too.
 
+- **Pushes.** Firebase runs the handler of a push in an isolate of its own, in the process of the app when it runs. Opening a store that is open in this process gives the same device, so the two isolates never run two clients on one store. `notification` waits for the key of the message from the running sync, or syncs itself when the app was not running.
+- **Importing keys.** The SDK imports room keys only from an export file. `import_room_keys` writes one into the store directory for a moment, encrypted with a passphrase nobody keeps.
+
 ## Not checked yet
 
 - iOS has not been built.
 - On Android it ran on an emulator, not on a phone.
-- Decrypting in the background, for notifications.
+- A real push on a phone: `notification` is tested on Linux and the shared store between isolates in Dart, not with Firebase.
+- The Notification Service Extension of iOS, a process of its own: it needs the cross-process lock of the SDK, and its memory limit.
 
 ## Licence
 

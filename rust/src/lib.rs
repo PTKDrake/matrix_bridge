@@ -9,9 +9,11 @@ pub mod api;
 mod client;
 mod error;
 mod frb_generated;
+mod history;
 mod verification;
 
 pub use client::{BridgeClient, ClientConfig, DeviceTrust, IdentityReset, Message, Session};
 pub use error::{BridgeError, Result};
+pub use history::SignedToDevice;
 pub use matrix_sdk;
 pub use verification::{IncomingVerification, QrFlow, VerificationFlow};

@@ -1,6 +1,6 @@
 mod support;
 
-use matrix_bridge::{BridgeError, DeviceTrust};
+use matrix_bridge::{BridgeError, DeviceTrust, Message, matrix_sdk::ruma::EventId};
 use serde_json::json;
 use support::{Homeserver, JWT_LOGIN, encrypted_room, eventually, invite, read, reads, token};
 
@@ -234,4 +234,50 @@ async fn a_member_invited_later_reads_the_history_shared_with_the_invitation() {
     reads(&binh, &room, &before, "trước khi Chi vào").await;
     invite(&an, &chi, &room).await;
     reads(&chi, &room, &before, "trước khi Chi vào").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_was_not_running_decrypts_the_message_a_push_announces() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&an, &binh).await;
+    let first = an.send_text(&room, "trước").await.unwrap();
+    reads(&binh, &room, &first, "trước").await;
+    binh.stop_sync().await;
+    drop(binh);
+
+    // A new Megolm session: the key reaches Bình only in a sync Bình has not run yet.
+    an.sdk()
+        .get_room(&room)
+        .unwrap()
+        .discard_room_key()
+        .await
+        .unwrap();
+    let pushed = an.send_text(&room, "thông báo").await.unwrap();
+
+    let woken = server.open("BINH1", "store key").await.unwrap();
+    woken
+        .restore(server.session("binh", "BINH1").await)
+        .await
+        .unwrap();
+    let pushed_id = EventId::parse(&pushed).unwrap();
+    assert_eq!(
+        woken.message(&room, &pushed_id).await.unwrap(),
+        Message::Undecryptable
+    );
+    let started = std::time::Instant::now();
+    let message = woken
+        .notification(&room, &EventId::parse(&pushed).unwrap())
+        .await
+        .unwrap();
+    let Message::Content(event) = message else {
+        panic!("{message:?}");
+    };
+    assert_eq!(event["content"]["body"], "thông báo");
+    eprintln!("decrypted after {:?}", started.elapsed());
 }

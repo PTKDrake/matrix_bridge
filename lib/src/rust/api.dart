@@ -6,8 +6,9 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `client`, `invalid`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `shown`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -20,8 +21,16 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String auth,
   });
 
+  /// `keys` is a JSON list in the format of a key export, all of the room. Returns how many were new.
+  Future<int> importRoomKeys({required String roomId, required String keys});
+
   /// Requests from other devices of the account, until Dart stops listening.
   Stream<MatrixVerificationRequest> incomingVerifications();
+
+  /// Joins a room the user was invited to, with the history shared with the invitation.
+  Future<void> join({required String roomId});
+
+  Future<bool> mayInvite({required String roomId, required String userId});
 
   Future<MatrixMessage> message({
     required String roomId,
@@ -29,6 +38,12 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   });
 
   Future<String> newRecoveryKey();
+
+  /// A message a push announced, waiting a few seconds for its key if this device has none yet.
+  Future<MatrixMessage> notification({
+    required String roomId,
+    required String eventId,
+  });
 
   static Future<MatrixDevice> open({
     required String homeserverUrl,
@@ -52,8 +67,17 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String accessToken,
   });
 
+  /// The content of a state event with an empty state key, as JSON.
+  Future<String?> roomState({
+    required String roomId,
+    required String eventType,
+  });
+
   /// Returns the event ID.
   Future<String> sendText({required String roomId, required String body});
+
+  /// Encrypted to-device messages from devices their owners signed, until Dart stops listening.
+  Stream<MatrixToDevice> signedToDevice();
 
   Future<void> startSync();
 
@@ -107,6 +131,9 @@ enum MatrixErrorKind {
   notVerified,
   roomNotEncrypted,
   unknownRoom,
+  notJoined,
+  invalidRoomKeys,
+  otherSession,
   unsupportedVerification,
   verificationCancelled,
   invalidQrCode,
@@ -163,6 +190,40 @@ enum MatrixMessageState {
 
   /// A device its owner did not sign sent it.
   untrustedDevice,
+}
+
+/// A to-device message that arrived encrypted from a device its owner signed.
+class MatrixToDevice {
+  final String eventType;
+  final String sender;
+  final String deviceId;
+
+  /// As JSON.
+  final String content;
+
+  const MatrixToDevice({
+    required this.eventType,
+    required this.sender,
+    required this.deviceId,
+    required this.content,
+  });
+
+  @override
+  int get hashCode =>
+      eventType.hashCode ^
+      sender.hashCode ^
+      deviceId.hashCode ^
+      content.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixToDevice &&
+          runtimeType == other.runtimeType &&
+          eventType == other.eventType &&
+          sender == other.sender &&
+          deviceId == other.deviceId &&
+          content == other.content;
 }
 
 enum MatrixTrust { noIdentity, unverified, verified }

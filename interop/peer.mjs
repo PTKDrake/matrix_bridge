@@ -1,4 +1,5 @@
 // A chat device on matrix-js-sdk, the SDK web apps use, driven by the Rust tests with one JSON command per line.
+import { createHmac } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
 import { createClient } from 'matrix-js-sdk';
@@ -46,6 +47,58 @@ async function showCode() {
     verifying.catch((error) => log('verify', error.message));
   });
   return Buffer.from(bytes).toString('base64');
+}
+
+// --- The latest messages, shared as O-Bee web does (web/apps/workspace/src/store/chat-history-sharing.ts)
+
+const ROOM_HISTORY = 'vn.ors.obee.room_history';
+
+/** The index of a Megolm message in its session: version 3, then field 1 as a varint. */
+function megolmIndex(ciphertext) {
+  const bytes = Buffer.from(ciphertext, 'base64');
+  if (bytes[0] !== 3 || bytes[1] !== 0x08) throw new Error('not a Megolm message');
+  let index = 0;
+  for (let position = 2; position < 7; position++) {
+    index += (bytes[position] & 127) * 2 ** (7 * (position - 2));
+    if (bytes[position] < 128) return index;
+  }
+  throw new Error('malformed index');
+}
+
+const rehash = (parts, from, to) => {
+  parts[to] = createHmac('sha256', parts[from]).update(Buffer.of(to)).digest();
+};
+
+/** An exported session key moved on to `target`, as Olm's megolm_advance_to. */
+function keyAt(sessionKey, target) {
+  const bytes = Buffer.from(sessionKey, 'base64');
+  let current = bytes.readUInt32BE(1);
+  const parts = [0, 1, 2, 3].map((part) => bytes.subarray(5 + part * 32, 5 + (part + 1) * 32));
+  for (let part = 0; part < 4; part++) {
+    const shift = (3 - part) * 8;
+    let steps = ((target >>> shift) - (current >>> shift) + 256) % 256;
+    if (steps === 0) continue;
+    for (; steps > 1; steps--) rehash(parts, part, part);
+    for (let later = 3; later >= part; later--) rehash(parts, part, later);
+    current = target - (target % 2 ** shift);
+  }
+  const advanced = Buffer.from(bytes);
+  advanced.writeUInt32BE(target, 1);
+  parts.forEach((value, part) => value.copy(advanced, 5 + part * 32));
+  return advanced.toString('base64').replace(/=+$/u, '');
+}
+
+async function sendEncrypted(type, userId, content) {
+  const devices = await wait(`the devices of ${userId}`, async () => {
+    const found = (await crypto.getUserDeviceInfo([userId], true)).get(userId);
+    return found?.size ? [...found.keys()].map((deviceId) => ({ deviceId, userId })) : null;
+  });
+  const batch = await crypto.encryptToDeviceMessages(type, devices, content);
+  if (batch.batch.length === 0) throw new Error('no device to send to');
+  await client.sendToDevice(
+    batch.eventType,
+    new Map([[userId, new Map(batch.batch.map((message) => [message.deviceId, message.payload]))]]),
+  );
 }
 
 const commands = {
@@ -114,6 +167,47 @@ const commands = {
       await event.attemptDecryption(client.getCrypto(), { isRetry: true }).catch(() => {});
     }
     return event.isDecryptionFailure() || event.isEncrypted() === false ? null : (event.getContent().body ?? null);
+  },
+  async createRoom({ historySharing }) {
+    const initial_state = [
+      { content: { algorithm: 'm.megolm.v1.aes-sha2' }, state_key: '', type: 'm.room.encryption' },
+      { content: { history_visibility: 'shared' }, state_key: '', type: 'm.room.history_visibility' },
+    ];
+    if (historySharing !== undefined) {
+      initial_state.push({ content: { allowed: historySharing }, state_key: '', type: 'vn.ors.obee.history_sharing' });
+    }
+    const { room_id } = await client.createRoom({ initial_state, preset: 'private_chat' });
+    await wait('the room', () => client.getRoom(room_id)?.getMyMembership() === 'join');
+    return room_id;
+  },
+  /** Shares the whole history (MSC4268), as the web does when the member chooses "all". */
+  async invite({ roomId, userId }) {
+    await client.invite(roomId, userId);
+  },
+  async inviteWithoutHistory({ roomId, userId }) {
+    await client.http.authedRequest('POST', `/rooms/${encodeURIComponent(roomId)}/invite`, undefined, { user_id: userId });
+  },
+  /** Sends the keys of the room's messages from `fromEventId` on, and nothing before it. */
+  async shareFrom({ fromEventId, roomId, userId }) {
+    const room = client.getRoom(roomId);
+    const from = room.findEventById(fromEventId).getWireContent();
+    const index = megolmIndex(from.ciphertext);
+    const keys = (await crypto.exportRoomKeys())
+      .filter((key) => key.room_id === roomId && key.session_id === from.session_id)
+      .map((key) => ({
+        algorithm: 'm.megolm.v1.aes-sha2',
+        forwarding_curve25519_key_chain: key.forwarding_curve25519_key_chain,
+        room_id: key.room_id,
+        sender_claimed_keys: key.sender_claimed_keys,
+        sender_key: key.sender_key,
+        session_id: key.session_id,
+        session_key: keyAt(key.session_key, index),
+      }));
+    if (keys.length === 0) throw new Error('no key to share');
+    await sendEncrypted(ROOM_HISTORY, userId, { keys, room_id: roomId });
+  },
+  async sendToDevice({ content, type, userId }) {
+    await sendEncrypted(type, userId, content);
   },
   async requestVerification() {
     request = await crypto.requestOwnUserVerification();

@@ -25,6 +25,9 @@ use crate::{
     verification::{IncomingVerification, listen},
 };
 
+/// How long `notification` waits for the key of a message.
+const NOTIFICATION_WAIT: Duration = Duration::from_secs(10);
+
 /// Where the homeserver is, and where this device keeps its data.
 pub struct ClientConfig {
     pub homeserver_url: String,
@@ -61,8 +64,11 @@ pub enum Message {
 }
 
 pub struct BridgeClient {
-    client: Client,
+    pub(crate) client: Client,
     incoming: broadcast::Sender<IncomingVerification>,
+    pub(crate) signed: broadcast::Sender<crate::history::SignedToDevice>,
+    /// Holds the stores, and the brief files `import_room_keys` needs.
+    pub(crate) store_path: PathBuf,
     sync: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -75,7 +81,7 @@ impl BridgeClient {
     pub async fn open(config: ClientConfig) -> Result<Self> {
         let client = Client::builder()
             .homeserver_url(config.homeserver_url)
-            .sqlite_store(config.store_path, Some(&config.store_key))
+            .sqlite_store(&config.store_path, Some(&config.store_key))
             .with_room_key_recipient_strategy(CollectStrategy::IdentityBasedStrategy)
             .with_decryption_settings(DecryptionSettings {
                 sender_device_trust_requirement: TrustRequirement::Untrusted,
@@ -92,16 +98,30 @@ impl BridgeClient {
             .map_err(sdk)?;
         let (incoming, _) = broadcast::channel(16);
         listen(&client, incoming.clone());
+        let (signed, _) = broadcast::channel(64);
+        crate::history::listen(&client, signed.clone());
 
         Ok(Self {
             client,
             incoming,
+            signed,
+            store_path: config.store_path,
             sync: std::sync::Mutex::new(None),
         })
     }
 
     /// Continues the session of a device that is already logged in, new to this store or not.
+    ///
+    /// Restoring the device this client already runs, as a second isolate of the app does, changes nothing.
     pub async fn restore(&self, session: Session) -> Result<()> {
+        if let Some(meta) = self.client.session_meta() {
+            if meta.user_id == session.user_id.as_str()
+                && meta.device_id == session.device_id.as_str()
+            {
+                return Ok(());
+            }
+            return Err(BridgeError::OtherSession);
+        }
         let session = MatrixSession {
             meta: SessionMeta {
                 user_id: UserId::parse(session.user_id).map_err(sdk)?,
@@ -120,10 +140,10 @@ impl BridgeClient {
 
     /// Syncs until `stop_sync`. Errors, such as no network, are retried with a growing delay.
     pub fn start_sync(&self) {
-        let mut running = self.sync.lock().expect("sync lock");
-        if running.as_ref().is_some_and(|task| !task.is_finished()) {
+        if self.is_syncing() {
             return;
         }
+        let mut running = self.sync.lock().expect("sync lock");
         let client = self.client.clone();
         *running = Some(tokio::spawn(async move {
             let mut delay = Duration::from_millis(500);
@@ -346,6 +366,37 @@ impl BridgeClient {
         Ok(Message::Content(
             event.raw().deserialize_as_unchecked().map_err(sdk)?,
         ))
+    }
+
+    /// A message a push announced. When this device has no key for it yet, it waits for the key: from the
+    /// running sync, or else from syncs of its own, as when the app was not running.
+    pub async fn notification(&self, room_id: &RoomId, event_id: &EventId) -> Result<Message> {
+        let deadline = tokio::time::Instant::now() + NOTIFICATION_WAIT;
+        loop {
+            match self.message(room_id, event_id).await {
+                Ok(Message::Undecryptable) | Err(BridgeError::UnknownRoom) => {}
+                answer => return answer,
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return self.message(room_id, event_id).await;
+            }
+            if self.is_syncing() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            } else {
+                let settings = SyncSettings::default()
+                    .filter(FilterDefinition::with_lazy_loading().into())
+                    .timeout(Duration::from_secs(2));
+                self.client.sync_once(settings).await.map_err(sdk)?;
+            }
+        }
+    }
+
+    fn is_syncing(&self) -> bool {
+        self.sync
+            .lock()
+            .expect("sync lock")
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
     }
 
     /// Invitations this device has received and not answered.

@@ -34,6 +34,8 @@ void main() {
       return device;
     }
 
+    // ignore: avoid_print
+    print('RSS before opening ${ProcessInfo.currentRss ~/ 1048576} MB');
     final clock = Stopwatch()..start();
     void lap(String what) {
       // ignore: avoid_print
@@ -77,6 +79,11 @@ void main() {
     lap('open again');
     expect(await reopened.trust(), MatrixTrust.verified);
     lap('trust after opening');
+    // ignore: avoid_print
+    print(
+      'RSS after ${ProcessInfo.currentRss ~/ 1048576} MB, '
+      'peak ${ProcessInfo.maxRss ~/ 1048576} MB',
+    );
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   testWidgets('a server with an expired certificate is refused', (

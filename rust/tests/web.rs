@@ -5,9 +5,9 @@ mod support;
 use std::process::Stdio;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use matrix_bridge::{BridgeClient, DeviceTrust};
+use matrix_bridge::{BridgeClient, DeviceTrust, SignedToDevice, matrix_sdk::ruma::RoomId};
 use serde_json::{Value, json};
-use support::{Homeserver, encrypted_room, eventually, reads};
+use support::{Homeserver, encrypted_room, eventually, read, reads};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -213,4 +213,174 @@ async fn a_new_app_scans_the_code_of_a_verified_web() {
     reads(&app, &room, &sent, "từ web").await;
     let answer = app.send_text(&room, "từ app").await.unwrap();
     web.reads(room.as_str(), &answer, "từ app").await;
+}
+
+const ROOM_HISTORY: &str = "vn.ors.obee.room_history";
+
+async fn joins(app: &BridgeClient, room: &RoomId) {
+    eventually("the invitation arrives", || async {
+        app.invitations().iter().any(|id| id == room)
+    })
+    .await;
+    app.join(room).await.unwrap();
+}
+
+async fn next_of(
+    messages: &mut tokio::sync::broadcast::Receiver<SignedToDevice>,
+    event_type: &str,
+) -> SignedToDevice {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let message = messages.recv().await.unwrap();
+            if message.event_type == event_type {
+                return message;
+            }
+        }
+    })
+    .await
+    .expect("the message arrives")
+}
+
+/// What O-Bee applies before importing the latest messages a member shared: the group allows sharing, and the
+/// sender may add members.
+async fn import_shared_history(app: &BridgeClient, message: &SignedToDevice) -> usize {
+    let room = RoomId::parse(message.content["room_id"].as_str().unwrap()).unwrap();
+    let allowed = app
+        .room_state(&room, "vn.ors.obee.history_sharing")
+        .await
+        .unwrap()
+        .is_none_or(|setting| setting["allowed"] == json!(true));
+    if !allowed || !app.may_invite(&room, &message.sender).await.unwrap() {
+        return 0;
+    }
+    let keys = message.content["keys"].as_array().unwrap().clone();
+    app.import_room_keys(&room, keys).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_reads_the_whole_history_the_web_shares_when_inviting() {
+    let server = Homeserver::start().await;
+    let web = Web::start(&server, "an", "WEB1").await;
+    web.call("createIdentity", json!({})).await;
+    let app = server.device("binh", "APP1").await;
+    app.create_identity().await.unwrap();
+    let room = web.call("createRoom", json!({})).await;
+    let room = RoomId::parse(room.as_str().unwrap()).unwrap();
+    let before = web.send(room.as_str(), "trước khi Bình vào").await;
+
+    web.call(
+        "invite",
+        json!({ "roomId": room, "userId": "@binh:bridge.test" }),
+    )
+    .await;
+    joins(&app, &room).await;
+    reads(&app, &room, &before, "trước khi Bình vào").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_takes_the_latest_messages_the_web_shares_and_nothing_before() {
+    let server = Homeserver::start().await;
+    let web = Web::start(&server, "an", "WEB1").await;
+    web.call("createIdentity", json!({})).await;
+    let app = server.device("binh", "APP1").await;
+    app.create_identity().await.unwrap();
+    let mut messages = app.signed_to_device();
+    let room = web.call("createRoom", json!({})).await;
+    let room = RoomId::parse(room.as_str().unwrap()).unwrap();
+    let older = web.send(room.as_str(), "cũ").await;
+    let latest = web.send(room.as_str(), "mới").await;
+
+    web.call(
+        "inviteWithoutHistory",
+        json!({ "roomId": room, "userId": "@binh:bridge.test" }),
+    )
+    .await;
+    web.call(
+        "shareFrom",
+        json!({ "roomId": room, "userId": "@binh:bridge.test", "fromEventId": latest }),
+    )
+    .await;
+    // The keys come before the user has joined, as in O-Bee: the app keeps them until it has.
+    let message = next_of(&mut messages, ROOM_HISTORY).await;
+    assert_eq!(message.sender, "@an:bridge.test");
+    assert_eq!(message.device_id, "WEB1");
+    joins(&app, &room).await;
+    assert_eq!(import_shared_history(&app, &message).await, 1);
+    reads(&app, &room, &latest, "mới").await;
+    assert_eq!(read(&app, &room, &older).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_takes_no_history_from_a_group_that_does_not_share_it() {
+    let server = Homeserver::start().await;
+    let web = Web::start(&server, "an", "WEB1").await;
+    web.call("createIdentity", json!({})).await;
+    let app = server.device("binh", "APP1").await;
+    app.create_identity().await.unwrap();
+    let mut messages = app.signed_to_device();
+    let room = web
+        .call("createRoom", json!({ "historySharing": false }))
+        .await;
+    let room = RoomId::parse(room.as_str().unwrap()).unwrap();
+    let message_id = web.send(room.as_str(), "riêng").await;
+
+    web.call(
+        "inviteWithoutHistory",
+        json!({ "roomId": room, "userId": "@binh:bridge.test" }),
+    )
+    .await;
+    web.call(
+        "shareFrom",
+        json!({ "roomId": room, "userId": "@binh:bridge.test", "fromEventId": message_id }),
+    )
+    .await;
+    let message = next_of(&mut messages, ROOM_HISTORY).await;
+    joins(&app, &room).await;
+    assert_eq!(import_shared_history(&app, &message).await, 0);
+    assert_eq!(read(&app, &room, &message_id).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_from_a_device_its_owner_did_not_sign_never_reach_the_app() {
+    let server = Homeserver::start().await;
+    let signed = Web::start(&server, "an", "WEB1").await;
+    signed.call("createIdentity", json!({})).await;
+    let unsigned = Web::start(&server, "chi", "WEB2").await;
+    let app = server.device("binh", "APP1").await;
+    app.create_identity().await.unwrap();
+    let mut messages = app.signed_to_device();
+    // Web devices encrypt only for people they follow, as those sharing a room with them.
+    let room = signed.call("createRoom", json!({})).await;
+    for user in ["@chi:bridge.test", "@binh:bridge.test"] {
+        signed
+            .call(
+                "inviteWithoutHistory",
+                json!({ "roomId": room, "userId": user }),
+            )
+            .await;
+    }
+
+    eventually("the unsigned device reaches the app", || async {
+        unsigned
+            .ask(
+                "sendToDevice",
+                json!({ "type": ROOM_HISTORY, "userId": "@binh:bridge.test", "content": { "from": "chi" } }),
+            )
+            .await
+            .is_ok()
+    })
+    .await;
+    signed
+        .call(
+            "sendToDevice",
+            json!({ "type": "vn.test.after", "userId": "@binh:bridge.test", "content": { "from": "an" } }),
+        )
+        .await;
+    let after = next_of(&mut messages, "vn.test.after").await;
+    assert_eq!(after.content["from"], json!("an"));
+    // Give a message that arrived just before a moment longer to be checked, then make sure none came.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    while let Ok(message) = messages.try_recv() {
+        assert_ne!(message.sender, "@chi:bridge.test", "{message:?}");
+    }
 }
