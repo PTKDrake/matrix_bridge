@@ -28,7 +28,7 @@ Future<List<String>> Function() _inBackground(
   String url,
   String store,
 ) => () async {
-  await RustLib.init(externalLibrary: ExternalLibrary.open(library));
+  await initMatrixBridge(externalLibrary: ExternalLibrary.open(library));
   final results = <String>[];
   try {
     await MatrixDevice.open(
@@ -98,7 +98,7 @@ void main() {
   }
 
   setUpAll(() async {
-    await RustLib.init(
+    await initMatrixBridge(
       externalLibrary: ExternalLibrary.open(
         'rust/target/release/libmatrix_bridge.so',
       ),

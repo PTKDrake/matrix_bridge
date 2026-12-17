@@ -1,4 +1,4 @@
-//! Called by `MatrixBridgePlugin` before Dart runs.
+//! Called by `MatrixBridgePlugin` when it loads the library, before Dart opens it.
 
 use jni::{
     EnvUnowned,

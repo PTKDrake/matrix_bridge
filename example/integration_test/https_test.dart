@@ -12,7 +12,7 @@ const _sessions = String.fromEnvironment('SESSIONS');
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  setUpAll(RustLib.init);
+  setUpAll(initMatrixBridge);
 
   testWidgets('two devices of an account over HTTPS', (tester) async {
     final store = await Directory.systemTemp.createTemp('matrix_bridge');

@@ -46,7 +46,7 @@ CI (`.github/workflows/ci.yml`) runs these, then builds the Android example in r
 - **Trust of senders.** The SDK is asked to decrypt everything, and `message` refuses what an unsigned device sent. Code that reads events through `sdk()` must check this itself. The stricter SDK setting loses the history shared with an invitation when the inviter was not met before.
 - **Changing the identity.** It runs with no sync beside it: a sync already under way can make the SDK drop the new private keys. A recovery key is returned only after it has been shown to open the identity.
 
-- **HTTPS on Android.** Certificates are checked by Android's own trust store. The plugin sets this up before Dart runs, and its Kotlin part comes from the Maven repository of `rustls-platform-verifier` on GitHub, so the first Android build needs to reach it.
+- **HTTPS on Android.** Certificates are checked by Android's own trust store. `initMatrixBridge()` has the plugin load the library and set this up; until then nothing native is loaded, so an app can bundle the library with chat turned off. The trust store's Kotlin part comes from the Maven repository of `rustls-platform-verifier` on GitHub, so the first Android build needs to reach it.
 - **Logs.** Nothing native is logged. The default logger of flutter_rust_bridge is left out on purpose: it writes every request to logcat, in release builds too.
 
 - **Pushes.** Firebase runs the handler of a push in an isolate of its own, in the process of the app when it runs. Opening a store that is open in this process gives the same device, so the two isolates never run two clients on one store. `notification` waits for the key of the message from the running sync, or syncs itself when the app was not running.
