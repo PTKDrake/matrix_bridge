@@ -70,6 +70,8 @@ jobs:
 
       - run: cargo fmt --check
         working-directory: rust
+      - name: Licences of the crates are up to date
+        run: node tool/licenses.mjs && git diff --exit-code -- assets/rust_licenses.json
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: rust
       - run: cargo test

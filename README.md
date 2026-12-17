@@ -61,4 +61,4 @@ CI (`.github/workflows/ci.yml`) runs these, then builds the Android example in r
 
 ## Licence
 
-Apache-2.0. `cargokit/` has its own licence.
+Apache-2.0. The crates built into the app have their own licences, listed in `assets/rust_licenses.json`; an app calls `registerMatrixBridgeLicenses()` to show them on Flutter's licence page. After changing Rust dependencies, run `node tool/licenses.mjs`. `cargokit/` has its own licence.

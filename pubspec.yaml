@@ -19,6 +19,8 @@ dev_dependencies:
     sdk: flutter
 
 flutter:
+  assets:
+    - assets/rust_licenses.json
   plugin:
     platforms:
       android:
