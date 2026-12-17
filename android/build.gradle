@@ -19,6 +19,10 @@ rootProject.allprojects {
     repositories {
         google()
         mavenCentral()
+        maven {
+            url "https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/"
+            content { includeGroup "org.rustls" }
+        }
     }
 }
 
@@ -46,7 +50,15 @@ android {
 
     defaultConfig {
         minSdkVersion 24
+        consumerProguardFiles "consumer-rules.pro"
     }
+}
+
+// The Kotlin side of the crate that checks certificates, in the version Cargo resolved.
+def verifierVersion = (file("../rust/Cargo.lock").text =~ /name = "rustls-platform-verifier-android"\nversion = "([^"]+)"/)[0][1]
+
+dependencies {
+    implementation "org.rustls:rustls-platform-verifier:$verifierVersion"
 }
 
 apply from: "../cargokit/gradle/plugin.gradle"

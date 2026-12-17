@@ -30,15 +30,28 @@ export TUWUNEL_BIN=/path/to/tuwunel
 flutter test
 ```
 
+`example/integration_test/https_test.dart` runs on an Android device against a homeserver behind HTTPS. It takes two sessions of one account with no chat identity yet, as base64 of the JSON list its comment describes:
+
+```bash
+cd example
+flutter drive --profile --driver test_driver/integration_test.dart --target integration_test/https_test.dart --dart-define-from-file=sessions.json
+```
+
+Use `--profile`: opening the encrypted store takes seconds in a debug build.
+
 ## Things to know
 
 - **Trust of senders.** The SDK is asked to decrypt everything, and `message` refuses what an unsigned device sent. Code that reads events through `sdk()` must check this itself. The stricter SDK setting loses the history shared with an invitation when the inviter was not met before.
 - **Changing the identity.** It runs with no sync beside it: a sync already under way can make the SDK drop the new private keys. A recovery key is returned only after it has been shown to open the identity.
 
+- **HTTPS on Android.** Certificates are checked by Android's own trust store. The plugin sets this up before Dart runs, and its Kotlin part comes from the Maven repository of `rustls-platform-verifier` on GitHub, so the first Android build needs to reach it.
+- **Logs.** Nothing native is logged. The default logger of flutter_rust_bridge is left out on purpose: it writes every request to logcat, in release builds too.
+
 ## Not checked yet
 
 - iOS has not been built.
-- On Android the library builds, but has not been run on a device. HTTPS there goes through `rustls-platform-verifier`, which may need the app's context before the first request.
+- On Android it ran on an emulator, not on a phone.
+- Decrypting in the background, for notifications.
 
 ## Licence
 

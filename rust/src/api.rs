@@ -11,11 +11,6 @@ use crate::{
     Session, VerificationFlow, frb_generated::StreamSink,
 };
 
-#[frb(init)]
-pub fn init_app() {
-    flutter_rust_bridge::setup_default_user_utils();
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatrixTrust {
     NoIdentity,
