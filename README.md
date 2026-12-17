@@ -4,7 +4,7 @@ Encrypted Matrix chat for Flutter (Android and iOS) over [matrix-rust-sdk](https
 
 It covers what an app beside a matrix-js-sdk web client needs: continuing a session its backend made, an encrypted store, the chat identity, recovery keys, QR verification in both directions, resetting the identity, sending text, the history shared on invite, and decrypting the message a push announces. For history an app shares its own way, it gives to-device messages from signed devices, room state, invite rights and key import, and leaves the rules to the app. It knows nothing about the app around it.
 
-Status: a first version, not used in production. Rooms, timelines, media and push are not covered yet; Rust code can reach the SDK with `BridgeClient::sdk`.
+Status: a first version, not used in production. Room lists, timelines and media are not covered yet; Rust code can reach the SDK with `BridgeClient::sdk`.
 
 ## Layout
 
