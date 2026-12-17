@@ -63,10 +63,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: interop
 
-      - name: Format
+      - run: cargo fmt --check
         working-directory: rust
-        # The generated bindings keep the codegen's own formatting.
-        run: find src tests -name '*.rs' ! -name frb_generated.rs -print0 | xargs -0 rustfmt --check --edition 2024
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: rust
       - run: cargo test
@@ -82,6 +80,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Free disk space
+        # Two Android ABIs built with fat LTO, and their cache, outgrow the runner's free space.
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          df -h /
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -122,7 +125,7 @@ jobs:
               so="$RUNNER_TEMP/$abi/lib/$abi/libmatrix_bridge.so"
               echo "| $abi | $(( $(stat -c %s "$apk") / 1048576 )) MB | $(( $(stat -c %s "$so") / 1048576 )) MB | $(( $(gzip -9 -c "$so" | wc -c) / 1048576 )) MB |"
             done
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   ios:
     name: iOS release build and size
@@ -161,4 +164,4 @@ jobs:
             echo "Runner binary, the library linked in: $(( $(stat -f %z Runner.app/Runner) / 1048576 )) MB"
             echo
             echo "Runner.app: $(du -sm Runner.app | cut -f1) MB"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
