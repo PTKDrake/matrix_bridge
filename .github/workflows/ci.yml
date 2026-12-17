@@ -29,6 +29,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Free disk space
+        # tuwunel refuses uploads, such as the key bundles of shared history, when the disk is nearly full.
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift /usr/local/lib/android
+          df -h /
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -161,7 +166,12 @@ jobs:
             echo
             echo "Build: $BUILD_SECONDS s"
             echo
-            echo "Runner binary, the library linked in: $(( $(stat -f %z Runner.app/Runner) / 1048576 )) MB"
-            echo
             echo "Runner.app: $(du -sm Runner.app | cut -f1) MB"
+            echo
+            echo "| Part | MB |"
+            echo "|---|---|"
+            echo "| Runner | $(du -sm Runner.app/Runner | cut -f1) |"
+            for framework in Runner.app/Frameworks/*; do
+              echo "| $(basename "$framework") | $(du -sm "$framework" | cut -f1) |"
+            done
           } | tee -a "$GITHUB_STEP_SUMMARY"
