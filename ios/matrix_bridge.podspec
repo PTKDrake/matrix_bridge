@@ -41,6 +41,9 @@ A new Flutter FFI plugin project.
     'DEFINES_MODULE' => 'YES',
     # Flutter.framework does not contain a i386 slice.
     'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
-    'OTHER_LDFLAGS' => '-force_load ${PODS_CONFIGURATION_BUILD_DIR}/matrix_bridge/libmatrix_bridge.a',
+    # The framework exports only what Dart looks up (see the Android library's dynamic symbols). Exporting every Rust
+    # symbol of the static library would keep all of them, and their symbol table, from being stripped: 88 MB
+    # instead of 47 MB in a release build.
+    'OTHER_LDFLAGS' => '-force_load ${PODS_CONFIGURATION_BUILD_DIR}/matrix_bridge/libmatrix_bridge.a -Wl,-exported_symbol,_frb_* -Wl,-exported_symbol,_frbgen_matrix_bridge_* -Wl,-exported_symbol,_store_dart_post_cobject',
   }
 end
