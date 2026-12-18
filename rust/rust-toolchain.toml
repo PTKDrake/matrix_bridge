@@ -2,6 +2,8 @@
 # requires; rustup installs it and these targets on first use.
 [toolchain]
 channel = "1.100.1"
+# For the checks in CI and before a commit.
+components = ["rustfmt", "clippy"]
 targets = [
   "aarch64-linux-android",
   "armv7-linux-androideabi",
