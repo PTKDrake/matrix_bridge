@@ -93,13 +93,8 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
           df -h /
       - uses: actions/checkout@v7
+      # rustup installs the toolchain and targets of rust/rust-toolchain.toml when the build hook runs cargo.
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android, armv7-linux-androideabi
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-          key: android
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -142,12 +137,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-          key: ios
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}

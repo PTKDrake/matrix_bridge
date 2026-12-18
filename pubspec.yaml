@@ -10,7 +10,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  code_assets: ^1.0.0
   flutter_rust_bridge: 2.13.0
+  flutter_rust_bridge_hooks: 2.13.0
 
 dev_dependencies:
   crypto: ^3.0.6
@@ -21,11 +23,10 @@ dev_dependencies:
 flutter:
   assets:
     - assets/rust_licenses.json
+  # The Rust library is built by hook/build.dart, for Android and iOS. The Android plugin only loads it and hands it
+  # the context for the trust store; iOS needs no plugin code.
   plugin:
     platforms:
       android:
-        ffiPlugin: true
         package: dev.matrixbridge
         pluginClass: MatrixBridgePlugin
-      ios:
-        ffiPlugin: true

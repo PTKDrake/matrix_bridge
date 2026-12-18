@@ -7,6 +7,8 @@ license = "Apache-2.0"
 publish = false
 
 [lib]
+name = "matrix_bridge"
+# cdylib for apps, staticlib because the build hook requires both, lib for the tests.
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [dependencies]

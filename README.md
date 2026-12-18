@@ -15,7 +15,7 @@ Status: a first version, not used in production. Room lists, timelines and media
 
 ## Build
 
-Rust 1.96 or later (`rustup`), the Android NDK for Android, Xcode for iOS. Building the app builds the crate.
+`rustup`, the Android NDK for Android, Xcode for iOS. Building an Android or iOS app builds the crate: `hook/build.dart` is a Dart build hook (through `flutter_rust_bridge_hooks`), so Flutter compiles it with the toolchain and targets of `rust/rust-toolchain.toml`, which rustup installs on first use, and bundles it as `libmatrix_bridge.so` or `matrix_bridge.framework`. No CocoaPods, Swift package or Gradle plugin is involved; the Android plugin is only the Java that loads the library. Other targets are skipped, so `flutter test` of an app needs no Rust.
 
 After changing `rust/src/api.rs`: `flutter_rust_bridge_codegen generate` (2.13.0).
 
@@ -54,11 +54,11 @@ CI (`.github/workflows/ci.yml`) runs these, then builds the Android example in r
 
 ## Not checked yet
 
-- iOS has not been built.
+- iOS has been built, not run.
 - On Android it ran on an emulator, not on a phone.
 - A real push on a phone: `notification` is tested on Linux and the shared store between isolates in Dart, not with Firebase.
 - The Notification Service Extension of iOS, a process of its own: it needs the cross-process lock of the SDK, and its memory limit.
 
 ## Licence
 
-Apache-2.0. The crates built into the app have their own licences, listed in `assets/rust_licenses.json`; an app calls `registerMatrixBridgeLicenses()` to show them on Flutter's licence page. After changing Rust dependencies, run `node tool/licenses.mjs`. `cargokit/` has its own licence.
+Apache-2.0. The crates built into the app have their own licences, listed in `assets/rust_licenses.json`; an app calls `registerMatrixBridgeLicenses()` to show them on Flutter's licence page. After changing Rust dependencies, run `node tool/licenses.mjs`.
