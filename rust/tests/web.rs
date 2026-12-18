@@ -223,6 +223,15 @@ async fn joins(app: &BridgeClient, room: &RoomId) {
     })
     .await;
     app.join(room).await.unwrap();
+    // The room's state comes with the next sync, not with the join: until then a group that does not share its
+    // history looks like one that has no setting.
+    eventually("the room's state arrives", || async {
+        app.room_state(room, "m.room.history_visibility")
+            .await
+            .unwrap()
+            .is_some()
+    })
+    .await;
 }
 
 async fn next_of(

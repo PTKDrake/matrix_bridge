@@ -89,12 +89,14 @@ function keyAt(sessionKey, target) {
 }
 
 async function sendEncrypted(type, userId, content) {
-  const devices = await wait(`the devices of ${userId}`, async () => {
+  // Only devices their owner signed get the message, and the signature can come after the device itself.
+  const batch = await wait(`a signed device of ${userId}`, async () => {
     const found = (await crypto.getUserDeviceInfo([userId], true)).get(userId);
-    return found?.size ? [...found.keys()].map((deviceId) => ({ deviceId, userId })) : null;
+    if (!found?.size) return null;
+    const devices = [...found.keys()].map((deviceId) => ({ deviceId, userId }));
+    const encrypted = await crypto.encryptToDeviceMessages(type, devices, content);
+    return encrypted.batch.length ? encrypted : null;
   });
-  const batch = await crypto.encryptToDeviceMessages(type, devices, content);
-  if (batch.batch.length === 0) throw new Error('no device to send to');
   await client.sendToDevice(
     batch.eventType,
     new Map([[userId, new Map(batch.batch.map((message) => [message.deviceId, message.payload]))]]),
