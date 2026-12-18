@@ -9,11 +9,15 @@ import 'package:flutter_rust_bridge_hooks/flutter_rust_bridge_hooks.dart';
 void main(List<String> args) async {
   await build(args, (input, output) async {
     if (!input.config.buildCodeAssets) return;
-    final os = input.config.code.targetOS;
-    if (os != OS.android && os != OS.iOS) return;
-    await const FlutterRustBridgeNativeAssetsBuilder().run(
-      input: input,
-      output: output,
-    );
+    final code = input.config.code;
+    if (code.targetOS != OS.android && code.targetOS != OS.iOS) return;
+    await FlutterRustBridgeNativeAssetsBuilder(
+      extraCargoEnvironmentVariables: {
+        // The C code of aws-lc and SQLite is compiled by the cc crate, which otherwise targets the iOS version of
+        // the SDK, and the app (built for an older iOS) then fails to link it.
+        if (code.targetOS == OS.iOS)
+          'IPHONEOS_DEPLOYMENT_TARGET': '${code.iOS.targetVersion}.0',
+      },
+    ).run(input: input, output: output);
   });
 }
