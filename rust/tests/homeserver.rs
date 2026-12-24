@@ -28,6 +28,56 @@ async fn two_people_read_each_other() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_identity_left_half_way_is_finished_by_the_device_that_began_it() {
+    let server = Homeserver::start().await;
+    for with_backup in [false, true] {
+        let user = if with_backup { "binh" } else { "an" };
+        let first = server.device(user, &format!("{user}1")).await;
+        let encryption = first.sdk().encryption();
+        encryption.bootstrap_cross_signing(None).await.unwrap();
+        if with_backup {
+            encryption.backups().create().await.unwrap();
+        }
+
+        let other = server.device(user, &format!("{user}2")).await;
+        assert_eq!(other.trust().await.unwrap(), DeviceTrust::Unverified);
+        assert!(matches!(
+            other.create_identity().await,
+            Err(BridgeError::IdentityExists)
+        ));
+
+        assert_eq!(first.trust().await.unwrap(), DeviceTrust::NoIdentity);
+        let recovery_key = first.create_identity().await.unwrap();
+        assert_eq!(first.trust().await.unwrap(), DeviceTrust::Verified);
+        assert!(encryption.backups().are_enabled().await);
+        other.recover(&recovery_key).await.unwrap();
+        assert_eq!(other.trust().await.unwrap(), DeviceTrust::Verified);
+        assert!(other.sdk().encryption().backups().are_enabled().await);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_that_start_together_get_one_identity() {
+    let server = Homeserver::start().await;
+    for round in 0..4 {
+        let user = format!("an{round}");
+        let (one, two) = (
+            server.device(&user, &format!("ONE{round}")).await,
+            server.device(&user, &format!("TWO{round}")).await,
+        );
+        let results = tokio::join!(one.create_identity(), two.create_identity());
+        let (key, loser) = match results {
+            (Ok(key), Err(BridgeError::IdentityExists)) => (key, two),
+            (Err(BridgeError::IdentityExists), Ok(key)) => (key, one),
+            other => panic!("not one identity: {other:?}"),
+        };
+        assert_eq!(loser.trust().await.unwrap(), DeviceTrust::Unverified);
+        loser.recover(&key).await.unwrap();
+        assert_eq!(loser.trust().await.unwrap(), DeviceTrust::Verified);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_device_nobody_verified_neither_reads_nor_sends_until_it_gets_the_recovery_key() {
     let server = Homeserver::start().await;
     let (an, binh) = (
