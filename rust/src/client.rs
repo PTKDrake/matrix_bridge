@@ -13,7 +13,7 @@ use matrix_sdk::{
     },
     ruma::{
         EventId, OwnedRoomId, RoomId, UserId,
-        api::client::{filter::FilterDefinition, uiaa::AuthData},
+        api::client::{filter::FilterDefinition, keys::get_keys, uiaa::AuthData},
         events::{room::message::RoomMessageEventContent, secret::request::SecretName},
     },
 };
@@ -185,6 +185,9 @@ impl BridgeClient {
     }
 
     /// Asks the homeserver, so a device never creates a second identity because its own data is old.
+    ///
+    /// An identity this device began and did not finish, because the network failed or the app was closed, counts as
+    /// none: `create_identity` finishes it.
     pub async fn trust(&self) -> Result<DeviceTrust> {
         let encryption = self.client.encryption();
         encryption.wait_for_e2ee_initialization_tasks().await;
@@ -197,6 +200,9 @@ impl BridgeClient {
         {
             return Ok(DeviceTrust::NoIdentity);
         }
+        if self.is_identity_unfinished().await? {
+            return Ok(DeviceTrust::NoIdentity);
+        }
         let device = encryption.get_own_device().await.map_err(sdk)?;
         Ok(match device {
             Some(device) if device.is_cross_signed_by_owner() => DeviceTrust::Verified,
@@ -204,18 +210,72 @@ impl BridgeClient {
         })
     }
 
+    /// Whether this device holds the private keys of the identity while the account has no secret storage. The default
+    /// key of secret storage is the last thing `create_identity` writes, and only the device that creates an identity
+    /// has its keys before that.
+    async fn is_identity_unfinished(&self) -> Result<bool> {
+        let encryption = self.client.encryption();
+        let holds_keys = encryption
+            .cross_signing_status()
+            .await
+            .is_some_and(|status| status.is_complete());
+        Ok(holds_keys
+            && !encryption
+                .secret_storage()
+                .is_enabled()
+                .await
+                .map_err(sdk)?)
+    }
+
     /// Creates the chat identity, secret storage and key backup of an account that has none, and returns the
-    /// recovery key.
+    /// recovery key. After an error it can be called again, and goes on where it stopped.
+    ///
+    /// When several devices try at once, one creates the identity and the others get `IdentityExists`.
     pub async fn create_identity(&self) -> Result<String> {
+        self.without_sync(async {
+            if self.trust().await? != DeviceTrust::NoIdentity {
+                return Err(BridgeError::IdentityExists);
+            }
+            self.publish_identity().await?;
+            // Nobody has the key of a backup this device does not use: the secret storage to keep it never came.
+            let backups = self.client.encryption().backups();
+            if !backups.are_enabled().await
+                && backups.fetch_exists_on_server().await.map_err(sdk)?
+            {
+                backups.disable_and_delete().await.map_err(sdk)?;
+            }
+            self.enable_recovery().await
+        })
+        .await
+    }
+
+    /// Uploads the public keys of the identity, new or left by an earlier attempt, and signs this device with it.
+    async fn publish_identity(&self) -> Result<()> {
+        let encryption = self.client.encryption();
+        let user_id = self.client.user_id().ok_or(BridgeError::NotVerified)?;
+        let mut query = get_keys::v3::Request::new();
+        query.device_keys.insert(user_id.to_owned(), Vec::new());
+        let answer = self.client.send(query).await.map_err(sdk)?;
+        if !answer.master_keys.contains_key(user_id) {
+            let Err(error) = encryption.bootstrap_cross_signing(None).await else {
+                return Ok(());
+            };
+            // Another device may have been first; asking again makes the SDK drop the keys of the identity that lost.
+            return match self.trust().await {
+                Ok(DeviceTrust::Unverified) => Err(BridgeError::IdentityExists),
+                _ => Err(sdk(error)),
+            };
+        }
+        // It may be the identity of a device that came first since `trust` was asked.
         if self.trust().await? != DeviceTrust::NoIdentity {
             return Err(BridgeError::IdentityExists);
         }
-        let encryption = self.client.encryption();
-        encryption
-            .bootstrap_cross_signing(None)
-            .await
-            .map_err(sdk)?;
-        self.enable_recovery().await
+        match encryption.get_own_device().await.map_err(sdk)? {
+            Some(device) if !device.is_cross_signed_by_owner() => {
+                device.verify().await.map_err(sdk)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Makes a recovery key and checks that it opens the identity: a key that does not would lose the history
