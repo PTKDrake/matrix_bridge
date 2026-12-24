@@ -211,6 +211,10 @@ const commands = {
   async sendToDevice({ content, type, userId }) {
     await sendEncrypted(type, userId, content);
   },
+  async knows({ deviceId }) {
+    const userId = client.getUserId();
+    return (await crypto.getUserDeviceInfo([userId])).get(userId)?.has(deviceId) ?? false;
+  },
   async requestVerification() {
     request = await crypto.requestOwnUserVerification();
     return showCode();

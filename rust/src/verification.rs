@@ -76,6 +76,9 @@ pub(crate) fn listen(client: &Client, incoming: broadcast::Sender<IncomingVerifi
 
 impl BridgeClient {
     /// Asks the verified devices of the account to verify this one.
+    ///
+    /// A device ignores the request of one it has not heard of yet, such as when it was offline since this one logged
+    /// in and gets both with one sync. So let people ask again when nothing answers.
     pub async fn request_verification(&self) -> Result<VerificationFlow> {
         let encryption = self.sdk().encryption();
         let user_id = self.sdk().user_id().ok_or(BridgeError::NotVerified)?;
