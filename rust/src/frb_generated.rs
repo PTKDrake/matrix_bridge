@@ -2083,8 +2083,10 @@ impl SseDecode for crate::api::MatrixErrorKind {
             9 => crate::api::MatrixErrorKind::UnsupportedVerification,
             10 => crate::api::MatrixErrorKind::VerificationCancelled,
             11 => crate::api::MatrixErrorKind::InvalidQrCode,
-            12 => crate::api::MatrixErrorKind::UnsupportedAuth,
-            13 => crate::api::MatrixErrorKind::Other,
+            12 => crate::api::MatrixErrorKind::MalformedRecoveryKey,
+            13 => crate::api::MatrixErrorKind::WrongRecoveryKey,
+            14 => crate::api::MatrixErrorKind::UnsupportedAuth,
+            15 => crate::api::MatrixErrorKind::Other,
             _ => unreachable!("Invalid variant for MatrixErrorKind: {}", inner),
         };
     }
@@ -2382,8 +2384,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::MatrixErrorKind {
             Self::UnsupportedVerification => 9.into_dart(),
             Self::VerificationCancelled => 10.into_dart(),
             Self::InvalidQrCode => 11.into_dart(),
-            Self::UnsupportedAuth => 12.into_dart(),
-            Self::Other => 13.into_dart(),
+            Self::MalformedRecoveryKey => 12.into_dart(),
+            Self::WrongRecoveryKey => 13.into_dart(),
+            Self::UnsupportedAuth => 14.into_dart(),
+            Self::Other => 15.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -2668,8 +2672,10 @@ impl SseEncode for crate::api::MatrixErrorKind {
                 crate::api::MatrixErrorKind::UnsupportedVerification => 9,
                 crate::api::MatrixErrorKind::VerificationCancelled => 10,
                 crate::api::MatrixErrorKind::InvalidQrCode => 11,
-                crate::api::MatrixErrorKind::UnsupportedAuth => 12,
-                crate::api::MatrixErrorKind::Other => 13,
+                crate::api::MatrixErrorKind::MalformedRecoveryKey => 12,
+                crate::api::MatrixErrorKind::WrongRecoveryKey => 13,
+                crate::api::MatrixErrorKind::UnsupportedAuth => 14,
+                crate::api::MatrixErrorKind::Other => 15,
                 _ => {
                     unimplemented!("");
                 }

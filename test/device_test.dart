@@ -166,6 +166,16 @@ require_exp = true
         ),
       ),
     );
+    await expectLater(
+      second.recover(recoveryKey: 'not a key'),
+      throwsA(
+        isA<MatrixException>().having(
+          (error) => error.kind,
+          'kind',
+          MatrixErrorKind.malformedRecoveryKey,
+        ),
+      ),
+    );
     await second.recover(recoveryKey: recoveryKey);
     expect(await second.trust(), MatrixTrust.verified);
     first.dispose();

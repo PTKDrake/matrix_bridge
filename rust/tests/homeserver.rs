@@ -85,7 +85,7 @@ async fn a_device_nobody_verified_neither_reads_nor_sends_until_it_gets_the_reco
         server.device("binh", "BINH1").await,
     );
     let recovery_key = an.create_identity().await.unwrap();
-    binh.create_identity().await.unwrap();
+    let key_of_binh = binh.create_identity().await.unwrap();
     let room = encrypted_room(&an, &binh).await;
     let before = binh.send_text(&room, "trước khi có máy mới").await.unwrap();
     reads(&an, &room, &before, "trước khi có máy mới").await;
@@ -110,14 +110,27 @@ async fn a_device_nobody_verified_neither_reads_nor_sends_until_it_gets_the_reco
         Err(BridgeError::NotVerified)
     ));
 
-    assert!(
-        new.recover("EsTc 5rr1 4Jhp 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb")
-            .await
-            .is_err()
-    );
+    for not_a_key in [
+        "",
+        "mật khẩu của tôi",
+        "EsTc 5rr1 4Jhp 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb 6bbb",
+        &recovery_key[..recovery_key.len() - 1],
+    ] {
+        assert!(matches!(
+            new.recover(not_a_key).await,
+            Err(BridgeError::MalformedRecoveryKey)
+        ));
+    }
+    assert!(matches!(
+        new.recover(&key_of_binh).await,
+        Err(BridgeError::WrongRecoveryKey)
+    ));
     assert_eq!(new.trust().await.unwrap(), DeviceTrust::Unverified);
 
-    new.recover(&recovery_key).await.unwrap();
+    // As a file or a password manager may give it back.
+    new.recover(&format!("{}\r\n", recovery_key.replace(' ', "")))
+        .await
+        .unwrap();
     assert_eq!(new.trust().await.unwrap(), DeviceTrust::Verified);
     reads(&new, &room, &before, "trước khi có máy mới").await;
     reads(&new, &room, &after, "sau khi có máy mới").await;
@@ -126,7 +139,10 @@ async fn a_device_nobody_verified_neither_reads_nor_sends_until_it_gets_the_reco
 
     let replaced = new.new_recovery_key().await.unwrap();
     let third = server.device("an", "AN3").await;
-    assert!(third.recover(&recovery_key).await.is_err());
+    assert!(matches!(
+        third.recover(&recovery_key).await,
+        Err(BridgeError::WrongRecoveryKey)
+    ));
     third.recover(&replaced).await.unwrap();
     reads(&third, &room, &before, "trước khi có máy mới").await;
 }
@@ -219,7 +235,10 @@ async fn resetting_the_identity_takes_authentication_and_unverifies_the_other_de
         .unwrap();
     assert_eq!(new.trust().await.unwrap(), DeviceTrust::Verified);
     assert_eq!(old.trust().await.unwrap(), DeviceTrust::Unverified);
-    assert!(old.recover(&old_key).await.is_err());
+    assert!(matches!(
+        old.recover(&old_key).await,
+        Err(BridgeError::WrongRecoveryKey)
+    ));
     old.recover(&new_key).await.unwrap();
     eventually("the old device is verified again", || async {
         old.trust().await.unwrap() == DeviceTrust::Verified
