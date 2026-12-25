@@ -102,6 +102,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Map<String, String> dco_decode_Map_String_String_None(dynamic raw);
+
+  @protected
   MatrixDevice
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
     dynamic raw,
@@ -138,6 +141,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<MatrixRoomsUpdate>
+  dco_decode_StreamSink_matrix_rooms_update_Sse(dynamic raw);
+
+  @protected
+  RustStreamSink<MatrixSyncState> dco_decode_StreamSink_matrix_sync_state_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<MatrixToDevice> dco_decode_StreamSink_matrix_to_device_Sse(
     dynamic raw,
   );
@@ -149,10 +161,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  MatrixLastMessage dco_decode_box_autoadd_matrix_last_message(dynamic raw);
+
+  @protected
+  MatrixMessage dco_decode_box_autoadd_matrix_message(dynamic raw);
+
+  @protected
+  MatrixRoomsRequest dco_decode_box_autoadd_matrix_rooms_request(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<MatrixRoomMember> dco_decode_list_matrix_room_member(dynamic raw);
+
+  @protected
+  List<MatrixRoomSummary> dco_decode_list_matrix_room_summary(dynamic raw);
+
+  @protected
+  List<MatrixStateContent> dco_decode_list_matrix_state_content(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -161,16 +197,40 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<(String, String)> dco_decode_list_record_string_string(dynamic raw);
+
+  @protected
   MatrixErrorKind dco_decode_matrix_error_kind(dynamic raw);
 
   @protected
   MatrixException dco_decode_matrix_exception(dynamic raw);
 
   @protected
+  MatrixLastMessage dco_decode_matrix_last_message(dynamic raw);
+
+  @protected
   MatrixMessage dco_decode_matrix_message(dynamic raw);
 
   @protected
   MatrixMessageState dco_decode_matrix_message_state(dynamic raw);
+
+  @protected
+  MatrixRoomMember dco_decode_matrix_room_member(dynamic raw);
+
+  @protected
+  MatrixRoomSummary dco_decode_matrix_room_summary(dynamic raw);
+
+  @protected
+  MatrixRoomsRequest dco_decode_matrix_rooms_request(dynamic raw);
+
+  @protected
+  MatrixRoomsUpdate dco_decode_matrix_rooms_update(dynamic raw);
+
+  @protected
+  MatrixStateContent dco_decode_matrix_state_content(dynamic raw);
+
+  @protected
+  MatrixSyncState dco_decode_matrix_sync_state(dynamic raw);
 
   @protected
   MatrixToDevice dco_decode_matrix_to_device(dynamic raw);
@@ -180,6 +240,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  MatrixLastMessage? dco_decode_opt_box_autoadd_matrix_last_message(
+    dynamic raw,
+  );
+
+  @protected
+  MatrixMessage? dco_decode_opt_box_autoadd_matrix_message(dynamic raw);
+
+  @protected
+  (String, String) dco_decode_record_string_string(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -257,6 +331,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Map<String, String> sse_decode_Map_String_String_None(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MatrixDevice
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
     SseDeserializer deserializer,
@@ -293,6 +372,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<MatrixRoomsUpdate>
+  sse_decode_StreamSink_matrix_rooms_update_Sse(SseDeserializer deserializer);
+
+  @protected
+  RustStreamSink<MatrixSyncState> sse_decode_StreamSink_matrix_sync_state_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<MatrixToDevice> sse_decode_StreamSink_matrix_to_device_Sse(
     SseDeserializer deserializer,
   );
@@ -304,10 +392,46 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  MatrixLastMessage sse_decode_box_autoadd_matrix_last_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixMessage sse_decode_box_autoadd_matrix_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixRoomsRequest sse_decode_box_autoadd_matrix_rooms_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<MatrixRoomMember> sse_decode_list_matrix_room_member(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MatrixRoomSummary> sse_decode_list_matrix_room_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MatrixStateContent> sse_decode_list_matrix_state_content(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -316,10 +440,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<(String, String)> sse_decode_list_record_string_string(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MatrixErrorKind sse_decode_matrix_error_kind(SseDeserializer deserializer);
 
   @protected
   MatrixException sse_decode_matrix_exception(SseDeserializer deserializer);
+
+  @protected
+  MatrixLastMessage sse_decode_matrix_last_message(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MatrixMessage sse_decode_matrix_message(SseDeserializer deserializer);
@@ -330,6 +464,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MatrixRoomMember sse_decode_matrix_room_member(SseDeserializer deserializer);
+
+  @protected
+  MatrixRoomSummary sse_decode_matrix_room_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixRoomsRequest sse_decode_matrix_rooms_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixRoomsUpdate sse_decode_matrix_rooms_update(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixStateContent sse_decode_matrix_state_content(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixSyncState sse_decode_matrix_sync_state(SseDeserializer deserializer);
+
+  @protected
   MatrixToDevice sse_decode_matrix_to_device(SseDeserializer deserializer);
 
   @protected
@@ -337,6 +497,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  MatrixLastMessage? sse_decode_opt_box_autoadd_matrix_last_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixMessage? sse_decode_opt_box_autoadd_matrix_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  (String, String) sse_decode_record_string_string(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -427,6 +605,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_Map_String_String_None(
+    Map<String, String> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMatrixDevice(
     MatrixDevice self,
@@ -469,6 +653,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_matrix_rooms_update_Sse(
+    RustStreamSink<MatrixRoomsUpdate> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_matrix_sync_state_Sse(
+    RustStreamSink<MatrixSyncState> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_matrix_to_device_Sse(
     RustStreamSink<MatrixToDevice> self,
     SseSerializer serializer,
@@ -481,10 +677,55 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_i_64(
+    PlatformInt64 self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_matrix_last_message(
+    MatrixLastMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_matrix_message(
+    MatrixMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_matrix_rooms_request(
+    MatrixRoomsRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_matrix_room_member(
+    List<MatrixRoomMember> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_matrix_room_summary(
+    List<MatrixRoomSummary> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_matrix_state_content(
+    List<MatrixStateContent> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
@@ -492,6 +733,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_record_string_string(
+    List<(String, String)> self,
     SseSerializer serializer,
   );
 
@@ -508,11 +755,53 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_matrix_last_message(
+    MatrixLastMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_matrix_message(MatrixMessage self, SseSerializer serializer);
 
   @protected
   void sse_encode_matrix_message_state(
     MatrixMessageState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_room_member(
+    MatrixRoomMember self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_room_summary(
+    MatrixRoomSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_rooms_request(
+    MatrixRoomsRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_rooms_update(
+    MatrixRoomsUpdate self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_state_content(
+    MatrixStateContent self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_sync_state(
+    MatrixSyncState self,
     SseSerializer serializer,
   );
 
@@ -527,6 +816,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_64(
+    PlatformInt64? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_matrix_last_message(
+    MatrixLastMessage? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_matrix_message(
+    MatrixMessage? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_record_string_string(
+    (String, String) self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

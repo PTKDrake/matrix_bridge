@@ -1,7 +1,7 @@
 //! What Dart sees. Everything here is a thin cover over the crate, which is tested on its own.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, LazyLock, Weak},
 };
@@ -12,7 +12,8 @@ use tokio::runtime::Handle;
 
 use crate::{
     BridgeClient, BridgeError, ClientConfig, IdentityReset, IncomingVerification, Message, QrFlow,
-    Session, VerificationFlow, frb_generated::StreamSink,
+    RoomSummary, RoomsRequest, RoomsUpdate, Session, SyncState, VerificationFlow,
+    frb_generated::StreamSink,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +98,7 @@ pub enum MatrixMessageState {
     UntrustedDevice,
 }
 
+#[derive(Debug, Clone)]
 pub struct MatrixMessage {
     pub state: MatrixMessageState,
     /// The event in clear, as JSON, when it is readable.
@@ -290,6 +292,59 @@ impl MatrixDevice {
         Ok(u32::try_from(imported).unwrap_or(u32::MAX))
     }
 
+    /// The rooms of the account, starting with those in the store, until Dart stops listening. A device has one list:
+    /// a new one ends the one before.
+    pub async fn rooms(&self, request: MatrixRoomsRequest, sink: StreamSink<MatrixRoomsUpdate>) {
+        let mut updates = self.client().rooms(RoomsRequest {
+            state: request.state,
+            room_account_data: request.room_account_data,
+            account_data: request.account_data,
+            removed_messages: request.removed_messages,
+        });
+        self.runtime.spawn(async move {
+            while let Some(update) = updates.recv().await {
+                if sink.add(update.into()).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Whether the device keeps up with the homeserver, starting with how it is now, until Dart stops listening.
+    pub async fn sync_state(&self, sink: StreamSink<MatrixSyncState>) {
+        let mut states = self.client().sync_state();
+        states.mark_changed();
+        self.runtime.spawn(async move {
+            while states.changed().await.is_ok() {
+                let state = match *states.borrow_and_update() {
+                    SyncState::Waiting => MatrixSyncState::Waiting,
+                    SyncState::Online => MatrixSyncState::Online,
+                    SyncState::Offline => MatrixSyncState::Offline,
+                };
+                if sink.add(state).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Marks a room as read up to its last event. With `private`, the others are not told.
+    pub async fn mark_read(&self, room_id: String, private: bool) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().mark_read(&room_id, private).await?)
+    }
+
+    /// A picture that is not encrypted, as the avatar of a room is, cropped to a square of `size` pixels by the
+    /// homeserver. The store keeps it.
+    pub async fn thumbnail(&self, url: String, size: u32) -> Answer<Vec<u8>> {
+        Ok(self.client().thumbnail(&url, size).await?)
+    }
+
+    pub async fn mark_unread(&self, room_id: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().mark_unread(&room_id).await?)
+    }
+
     /// Encrypted to-device messages from devices their owners signed, until Dart stops listening.
     pub async fn signed_to_device(&self, sink: StreamSink<MatrixToDevice>) {
         let mut messages = self.client().signed_to_device();
@@ -330,6 +385,157 @@ impl MatrixDevice {
                 }
             }
         });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixSyncState {
+    /// Not syncing, or no answer yet.
+    Waiting,
+    /// The last sync was answered.
+    Online,
+    /// The last sync failed; it is tried again.
+    Offline,
+}
+
+/// What an app wants to know of each room beside what every Matrix room has.
+#[derive(Debug, Clone)]
+pub struct MatrixRoomsRequest {
+    /// Types of state events, each with all its state keys.
+    pub state: Vec<String>,
+    /// Types of room account data.
+    pub room_account_data: Vec<String>,
+    /// Types of account data that belong to no room.
+    pub account_data: Vec<String>,
+    /// The type of room account data whose `event_ids` are messages the user removed for themselves; none of them is
+    /// a last message.
+    pub removed_messages: Option<String>,
+}
+
+/// What changed. The first update has every room of the account.
+#[derive(Debug, Clone)]
+pub struct MatrixRoomsUpdate {
+    pub rooms: Vec<MatrixRoomSummary>,
+    /// Rooms the user is no longer in or invited to.
+    pub removed: Vec<String>,
+    /// The content, as JSON, of the account data asked for that is new or changed, by type.
+    pub account_data: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixRoomSummary {
+    pub room_id: String,
+    /// Invited and not joined yet.
+    pub is_invitation: bool,
+    pub room_type: Option<String>,
+    /// The main alias first.
+    pub aliases: Vec<String>,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
+    /// In milliseconds, as every time here.
+    pub created_at: Option<i64>,
+    /// Who is in the room or invited, the user too.
+    pub members: Vec<MatrixRoomMember>,
+    pub last_message: Option<MatrixLastMessage>,
+    /// Messages not read that notify, by the push rules of the user.
+    pub unread_count: u32,
+    /// The user marked the room as unread.
+    pub is_marked_unread: bool,
+    pub state: Vec<MatrixStateContent>,
+    /// The content, as JSON, of the room account data asked for, by type.
+    pub account_data: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixRoomMember {
+    pub user_id: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    /// When their membership last changed.
+    pub since: Option<i64>,
+    pub is_invited: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixLastMessage {
+    pub event_id: String,
+    pub sender: String,
+    pub sent_at: i64,
+    /// The message with its last edit applied; none when it was taken back.
+    pub message: Option<MatrixMessage>,
+    /// Whether the user has read it, or anything after it.
+    pub is_read: bool,
+    /// For a message of the user: who else has read it, or anything after it.
+    pub readers: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixStateContent {
+    pub event_type: String,
+    pub state_key: String,
+    /// As JSON.
+    pub content: String,
+}
+
+fn json_by_type(content: BTreeMap<String, serde_json::Value>) -> HashMap<String, String> {
+    content
+        .into_iter()
+        .map(|(event_type, content)| (event_type, content.to_string()))
+        .collect()
+}
+
+impl From<RoomsUpdate> for MatrixRoomsUpdate {
+    fn from(update: RoomsUpdate) -> Self {
+        Self {
+            rooms: update.rooms.into_iter().map(Into::into).collect(),
+            removed: update.removed.iter().map(ToString::to_string).collect(),
+            account_data: json_by_type(update.account_data),
+        }
+    }
+}
+
+impl From<RoomSummary> for MatrixRoomSummary {
+    fn from(room: RoomSummary) -> Self {
+        Self {
+            room_id: room.room_id.to_string(),
+            is_invitation: room.is_invitation,
+            room_type: room.room_type,
+            aliases: room.aliases,
+            name: room.name,
+            avatar_url: room.avatar_url,
+            created_at: room.created_at.map(u64::cast_signed),
+            members: room
+                .members
+                .into_iter()
+                .map(|member| MatrixRoomMember {
+                    user_id: member.user_id,
+                    display_name: member.display_name,
+                    avatar_url: member.avatar_url,
+                    since: member.since.map(u64::cast_signed),
+                    is_invited: member.is_invited,
+                })
+                .collect(),
+            last_message: room.last_message.map(|last| MatrixLastMessage {
+                event_id: last.event_id,
+                sender: last.sender,
+                sent_at: last.sent_at.cast_signed(),
+                message: last.message.map(shown),
+                is_read: last.is_read,
+                readers: last.readers,
+            }),
+            unread_count: u32::try_from(room.unread_count).unwrap_or(u32::MAX),
+            is_marked_unread: room.is_marked_unread,
+            state: room
+                .state
+                .into_iter()
+                .map(|state| MatrixStateContent {
+                    event_type: state.event_type,
+                    state_key: state.state_key,
+                    content: state.content.to_string(),
+                })
+                .collect(),
+            account_data: json_by_type(room.account_data),
+        }
     }
 }
 

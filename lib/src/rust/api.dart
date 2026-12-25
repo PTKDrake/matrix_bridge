@@ -6,9 +6,9 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `shown`
+// These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -29,6 +29,11 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Joins a room the user was invited to, with the history shared with the invitation.
   Future<void> join({required String roomId});
+
+  /// Marks a room as read up to its last event. With `private`, the others are not told.
+  Future<void> markRead({required String roomId, required bool private});
+
+  Future<void> markUnread({required String roomId});
 
   Future<bool> mayInvite({required String roomId, required String userId});
 
@@ -73,6 +78,10 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String eventType,
   });
 
+  /// The rooms of the account, starting with those in the store, until Dart stops listening. A device has one list:
+  /// a new one ends the one before.
+  Stream<MatrixRoomsUpdate> rooms({required MatrixRoomsRequest request});
+
   /// Returns the event ID.
   Future<String> sendText({required String roomId, required String body});
 
@@ -82,6 +91,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   Future<void> startSync();
 
   Future<void> stopSync();
+
+  /// Whether the device keeps up with the homeserver, starting with how it is now, until Dart stops listening.
+  Stream<MatrixSyncState> syncState();
+
+  /// A picture that is not encrypted, as the avatar of a room is, cropped to a square of `size` pixels by the
+  /// homeserver. The store keeps it.
+  Future<Uint8List> thumbnail({required String url, required int size});
 
   Future<MatrixTrust> trust();
 }
@@ -168,6 +184,51 @@ class MatrixException implements FrbException {
           message == other.message;
 }
 
+class MatrixLastMessage {
+  final String eventId;
+  final String sender;
+  final PlatformInt64 sentAt;
+
+  /// The message with its last edit applied; none when it was taken back.
+  final MatrixMessage? message;
+
+  /// Whether the user has read it, or anything after it.
+  final bool isRead;
+
+  /// For a message of the user: who else has read it, or anything after it.
+  final List<String> readers;
+
+  const MatrixLastMessage({
+    required this.eventId,
+    required this.sender,
+    required this.sentAt,
+    this.message,
+    required this.isRead,
+    required this.readers,
+  });
+
+  @override
+  int get hashCode =>
+      eventId.hashCode ^
+      sender.hashCode ^
+      sentAt.hashCode ^
+      message.hashCode ^
+      isRead.hashCode ^
+      readers.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixLastMessage &&
+          runtimeType == other.runtimeType &&
+          eventId == other.eventId &&
+          sender == other.sender &&
+          sentAt == other.sentAt &&
+          message == other.message &&
+          isRead == other.isRead &&
+          readers == other.readers;
+}
+
 class MatrixMessage {
   final MatrixMessageState state;
 
@@ -196,6 +257,230 @@ enum MatrixMessageState {
 
   /// A device its owner did not sign sent it.
   untrustedDevice,
+}
+
+class MatrixRoomMember {
+  final String userId;
+  final String? displayName;
+  final String? avatarUrl;
+
+  /// When their membership last changed.
+  final PlatformInt64? since;
+  final bool isInvited;
+
+  const MatrixRoomMember({
+    required this.userId,
+    this.displayName,
+    this.avatarUrl,
+    this.since,
+    required this.isInvited,
+  });
+
+  @override
+  int get hashCode =>
+      userId.hashCode ^
+      displayName.hashCode ^
+      avatarUrl.hashCode ^
+      since.hashCode ^
+      isInvited.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixRoomMember &&
+          runtimeType == other.runtimeType &&
+          userId == other.userId &&
+          displayName == other.displayName &&
+          avatarUrl == other.avatarUrl &&
+          since == other.since &&
+          isInvited == other.isInvited;
+}
+
+class MatrixRoomSummary {
+  final String roomId;
+
+  /// Invited and not joined yet.
+  final bool isInvitation;
+  final String? roomType;
+
+  /// The main alias first.
+  final List<String> aliases;
+  final String? name;
+  final String? avatarUrl;
+
+  /// In milliseconds, as every time here.
+  final PlatformInt64? createdAt;
+
+  /// Who is in the room or invited, the user too.
+  final List<MatrixRoomMember> members;
+  final MatrixLastMessage? lastMessage;
+
+  /// Messages not read that notify, by the push rules of the user.
+  final int unreadCount;
+
+  /// The user marked the room as unread.
+  final bool isMarkedUnread;
+  final List<MatrixStateContent> state;
+
+  /// The content, as JSON, of the room account data asked for, by type.
+  final Map<String, String> accountData;
+
+  const MatrixRoomSummary({
+    required this.roomId,
+    required this.isInvitation,
+    this.roomType,
+    required this.aliases,
+    this.name,
+    this.avatarUrl,
+    this.createdAt,
+    required this.members,
+    this.lastMessage,
+    required this.unreadCount,
+    required this.isMarkedUnread,
+    required this.state,
+    required this.accountData,
+  });
+
+  @override
+  int get hashCode =>
+      roomId.hashCode ^
+      isInvitation.hashCode ^
+      roomType.hashCode ^
+      aliases.hashCode ^
+      name.hashCode ^
+      avatarUrl.hashCode ^
+      createdAt.hashCode ^
+      members.hashCode ^
+      lastMessage.hashCode ^
+      unreadCount.hashCode ^
+      isMarkedUnread.hashCode ^
+      state.hashCode ^
+      accountData.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixRoomSummary &&
+          runtimeType == other.runtimeType &&
+          roomId == other.roomId &&
+          isInvitation == other.isInvitation &&
+          roomType == other.roomType &&
+          aliases == other.aliases &&
+          name == other.name &&
+          avatarUrl == other.avatarUrl &&
+          createdAt == other.createdAt &&
+          members == other.members &&
+          lastMessage == other.lastMessage &&
+          unreadCount == other.unreadCount &&
+          isMarkedUnread == other.isMarkedUnread &&
+          state == other.state &&
+          accountData == other.accountData;
+}
+
+/// What an app wants to know of each room beside what every Matrix room has.
+class MatrixRoomsRequest {
+  /// Types of state events, each with all its state keys.
+  final List<String> state;
+
+  /// Types of room account data.
+  final List<String> roomAccountData;
+
+  /// Types of account data that belong to no room.
+  final List<String> accountData;
+
+  /// The type of room account data whose `event_ids` are messages the user removed for themselves; none of them is
+  /// a last message.
+  final String? removedMessages;
+
+  const MatrixRoomsRequest({
+    required this.state,
+    required this.roomAccountData,
+    required this.accountData,
+    this.removedMessages,
+  });
+
+  @override
+  int get hashCode =>
+      state.hashCode ^
+      roomAccountData.hashCode ^
+      accountData.hashCode ^
+      removedMessages.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixRoomsRequest &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          roomAccountData == other.roomAccountData &&
+          accountData == other.accountData &&
+          removedMessages == other.removedMessages;
+}
+
+/// What changed. The first update has every room of the account.
+class MatrixRoomsUpdate {
+  final List<MatrixRoomSummary> rooms;
+
+  /// Rooms the user is no longer in or invited to.
+  final List<String> removed;
+
+  /// The content, as JSON, of the account data asked for that is new or changed, by type.
+  final Map<String, String> accountData;
+
+  const MatrixRoomsUpdate({
+    required this.rooms,
+    required this.removed,
+    required this.accountData,
+  });
+
+  @override
+  int get hashCode => rooms.hashCode ^ removed.hashCode ^ accountData.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixRoomsUpdate &&
+          runtimeType == other.runtimeType &&
+          rooms == other.rooms &&
+          removed == other.removed &&
+          accountData == other.accountData;
+}
+
+class MatrixStateContent {
+  final String eventType;
+  final String stateKey;
+
+  /// As JSON.
+  final String content;
+
+  const MatrixStateContent({
+    required this.eventType,
+    required this.stateKey,
+    required this.content,
+  });
+
+  @override
+  int get hashCode => eventType.hashCode ^ stateKey.hashCode ^ content.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixStateContent &&
+          runtimeType == other.runtimeType &&
+          eventType == other.eventType &&
+          stateKey == other.stateKey &&
+          content == other.content;
+}
+
+enum MatrixSyncState {
+  /// Not syncing, or no answer yet.
+  waiting,
+
+  /// The last sync was answered.
+  online,
+
+  /// The last sync failed; it is tried again.
+  offline,
 }
 
 /// A to-device message that arrived encrypted from a device its owner signed.

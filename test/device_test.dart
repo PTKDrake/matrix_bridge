@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -68,7 +69,7 @@ void main() {
   late Process homeserver;
   late String url;
 
-  Future<MatrixDevice> device(String user, String deviceId) async {
+  Future<Map<String, dynamic>> login(String user, String deviceId) async {
     final request = await HttpClient().postUrl(
       Uri.parse('$url/_matrix/client/v3/login'),
     );
@@ -81,8 +82,30 @@ void main() {
       }),
     );
     final response = await request.close();
-    final session =
-        jsonDecode(await utf8.decodeStream(response)) as Map<String, dynamic>;
+    return jsonDecode(await utf8.decodeStream(response))
+        as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> send(
+    String method,
+    String path,
+    String accessToken, [
+    Object? body,
+  ]) async {
+    final request = await HttpClient().openUrl(
+      method,
+      Uri.parse('$url/_matrix/client/v3/$path'),
+    );
+    request.headers
+      ..contentType = ContentType.json
+      ..set('Authorization', 'Bearer $accessToken');
+    if (body != null) request.write(jsonEncode(body));
+    return jsonDecode(await utf8.decodeStream(await request.close()))
+        as Map<String, dynamic>;
+  }
+
+  Future<MatrixDevice> device(String user, String deviceId) async {
+    final session = await login(user, deviceId);
     final device = await MatrixDevice.open(
       homeserverUrl: url,
       storePath: '${data.path}/$deviceId',
@@ -185,12 +208,24 @@ require_exp = true
   test('a verified device scans the code of a new one', () async {
     final old = await device('binh', 'BINH1');
     await old.createIdentity();
-    final incoming = old.incomingVerifications().first;
+    final incoming = StreamIterator(old.incomingVerifications());
+    final next = incoming.moveNext();
     final fresh = await device('binh', 'BINH2');
-    final shownBy = await fresh.requestVerification();
-    final request = await incoming.timeout(const Duration(seconds: 20));
-    expect(request.deviceId, 'BINH2');
-    final scannedBy = await request.accept();
+    // The verified device ignores a request that comes with the same sync as the news of the device asking.
+    late MatrixVerification shownBy;
+    MatrixVerification? accepted;
+    for (var attempt = 0; attempt < 5 && accepted == null; attempt++) {
+      shownBy = await fresh.requestVerification();
+      if (!await next.timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => false,
+      )) {
+        continue;
+      }
+      expect(incoming.current.deviceId, 'BINH2');
+      accepted = await incoming.current.accept();
+    }
+    final scannedBy = accepted!;
     await Future.wait([shownBy.ready(), scannedBy.ready()]);
 
     final shown = await shownBy.showQr();
@@ -225,6 +260,101 @@ require_exp = true
         ),
       );
     }
+  });
+
+  test('the list of rooms starts with an invitation and follows it', () async {
+    final giang = await device('giang', 'GIANG1');
+    final states = StreamIterator(giang.syncState());
+    while (await states.moveNext() &&
+        states.current != MatrixSyncState.online) {}
+    final rooms = <String, MatrixRoomSummary>{};
+    final changes = StreamController<MatrixRoomsUpdate>.broadcast();
+    final updates = changes.stream;
+    final firstUpdate = updates.first;
+    final list = giang
+        .rooms(
+          request: const MatrixRoomsRequest(
+            state: ['test.nickname'],
+            roomAccountData: ['test.removed'],
+            accountData: ['m.push_rules'],
+            removedMessages: 'test.removed',
+          ),
+        )
+        .listen((update) {
+          for (final room in update.rooms) {
+            rooms[room.roomId] = room;
+          }
+          update.removed.forEach(rooms.remove);
+          changes.add(update);
+        });
+    final first = await firstUpdate;
+    expect(first.rooms, isEmpty);
+
+    // The homeserver has push rules for a user, and syncs them, once a client asked for them, as a web client does.
+    final ruled = updates.firstWhere(
+      (update) => update.accountData.containsKey('m.push_rules'),
+    );
+    final other = await login('giang', 'GIANG2');
+    await send('GET', 'pushrules/', other['access_token'] as String);
+    await send(
+      'PUT',
+      'pushrules/global/override/test.rule',
+      other['access_token'] as String,
+      {'actions': <String>[], 'conditions': <Object>[]},
+    );
+    expect(
+      (await ruled.timeout(
+        const Duration(seconds: 20),
+      )).accountData['m.push_rules'],
+      contains('test.rule'),
+    );
+
+    final invited = updates.firstWhere((_) => rooms.isNotEmpty);
+    final hoa = await login('hoa', 'HOA1');
+    final created = await send(
+      'POST',
+      'createRoom',
+      hoa['access_token'] as String,
+      {
+        'name': 'Dự án',
+        'invite': ['@giang:bridge.test'],
+        'initial_state': [
+          {
+            'type': 'test.nickname',
+            'state_key': '_@hoa:bridge.test',
+            'content': {'nickname': 'Bông'},
+          },
+        ],
+      },
+    );
+    await invited.timeout(const Duration(seconds: 20));
+    final roomId = created['room_id'] as String;
+    expect(rooms[roomId]!.isInvitation, true);
+    expect(rooms[roomId]!.name, 'Dự án');
+
+    final joined = updates.firstWhere(
+      (_) =>
+          rooms[roomId]?.isInvitation == false &&
+          rooms[roomId]!.state.isNotEmpty,
+    );
+    await giang.join(roomId: roomId);
+    await joined.timeout(const Duration(seconds: 20));
+    final room = rooms[roomId]!;
+    expect(room.members.map((member) => member.userId), [
+      '@giang:bridge.test',
+      '@hoa:bridge.test',
+    ]);
+    expect(room.lastMessage, isNull);
+    expect(jsonDecode(room.state.single.content), {'nickname': 'Bông'});
+
+    final marked = updates.firstWhere((_) => rooms[roomId]!.isMarkedUnread);
+    await giang.markUnread(roomId: roomId);
+    await marked.timeout(const Duration(seconds: 20));
+    final read = updates.firstWhere((_) => !rooms[roomId]!.isMarkedUnread);
+    await giang.markRead(roomId: roomId, private: true);
+    await read.timeout(const Duration(seconds: 20));
+    await list.cancel();
+    await states.cancel();
   });
 
   test('another isolate opening the store gets the same device', () async {

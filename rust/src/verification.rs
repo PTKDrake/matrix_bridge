@@ -78,7 +78,8 @@ impl BridgeClient {
     /// Asks the verified devices of the account to verify this one.
     ///
     /// A device ignores the request of one it has not heard of yet, such as when it was offline since this one logged
-    /// in and gets both with one sync. So let people ask again when nothing answers.
+    /// in and gets both with one sync. So let people ask again when nothing answers: asking ends the request before,
+    /// as two open ones would cancel each other.
     pub async fn request_verification(&self) -> Result<VerificationFlow> {
         let encryption = self.sdk().encryption();
         let user_id = self.sdk().user_id().ok_or(BridgeError::NotVerified)?;
@@ -87,10 +88,18 @@ impl BridgeClient {
             .await
             .map_err(sdk)?
             .ok_or(BridgeError::NoIdentity)?;
+        let mut asked = self.asked.lock().await;
+        if let Some(before) = asked.take()
+            && !before.is_done()
+            && !before.is_cancelled()
+        {
+            before.cancel().await.map_err(sdk)?;
+        }
         let request = identity
             .request_verification_with_methods(methods())
             .await
             .map_err(sdk)?;
+        *asked = Some(request.clone());
         Ok(VerificationFlow { request })
     }
 }
