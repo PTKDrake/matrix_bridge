@@ -334,7 +334,8 @@ impl MatrixDevice {
         Ok(self.client().mark_read(&room_id, private).await?)
     }
 
-    /// Marks a room as read up to one event. With `private`, the others are not told.
+    /// Marks a room as read up to one event. With `private`, the others are not told. The homeserver keeps what the user
+    /// read further, as on another device.
     pub async fn mark_read_to(
         &self,
         room_id: String,
@@ -587,6 +588,9 @@ pub struct MatrixTimelineUpdate {
     pub items: Vec<MatrixTimelineItem>,
     /// Who else is typing now.
     pub typing: Vec<String>,
+    /// The device was away for so many messages that the items before them are gone from the timeline. `load_older`
+    /// brings them back, also after it told that there were no more.
+    pub was_cut: bool,
 }
 
 /// An event of the room, oldest first. Edits and reactions are part of what they are about, not items.
@@ -595,7 +599,7 @@ pub struct MatrixTimelineItem {
     pub event_id: String,
     pub sender: String,
     pub sent_at: i64,
-    /// The event with its last edit applied; none when it was taken back.
+    /// The event with its last edit applied; none for a message taken back. A state event stays, with what is left of it.
     pub message: Option<MatrixMessage>,
     /// False for state events, which never are, and for a message sent in clear: the homeserver could have written it.
     pub is_encrypted: bool,
@@ -634,6 +638,7 @@ impl From<TimelineUpdate> for MatrixTimelineUpdate {
             removed: count(update.removed),
             items: update.items.into_iter().map(Into::into).collect(),
             typing: update.typing,
+            was_cut: update.was_cut,
         }
     }
 }

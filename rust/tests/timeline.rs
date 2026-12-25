@@ -5,8 +5,12 @@ use std::{sync::Arc, time::Duration};
 use matrix_bridge::{
     BridgeClient, Message, TimelineItem,
     matrix_sdk::ruma::{
-        EventId, RoomId, TransactionId, api::client::message::send_message_event,
-        events::room::message::RoomMessageEventContent,
+        EventId, RoomId, TransactionId,
+        api::client::message::send_message_event,
+        events::{
+            receipt::{ReceiptThread, ReceiptType},
+            room::message::RoomMessageEventContent,
+        },
     },
 };
 use serde_json::json;
@@ -20,6 +24,9 @@ struct Shown {
     typing: Vec<String>,
     /// How many items the last update brought.
     last_update: usize,
+    /// The fewest messages there were since the test last looked.
+    fewest: usize,
+    cuts: usize,
 }
 
 fn timeline(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Shown>> {
@@ -33,6 +40,8 @@ fn timeline(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Shown>> {
             let end = update.index + update.removed;
             shown.items.splice(update.index..end, update.items);
             shown.typing = update.typing;
+            shown.fewest = shown.fewest.min(messages(&shown).len());
+            shown.cuts += usize::from(update.was_cut);
         }
     });
     shown
@@ -153,7 +162,11 @@ async fn a_timeline_follows_what_happens_to_its_messages() {
         json!({
             "msgtype": "m.text",
             "body": format!("* {text}"),
-            "m.new_content": { "msgtype": "m.text", "body": text },
+            "m.new_content": {
+                "msgtype": "m.text",
+                "body": text,
+                "m.relates_to": { "m.in_reply_to": { "event_id": "$other" } },
+            },
             "m.relates_to": { "rel_type": "m.replace", "event_id": target },
         })
     };
@@ -227,6 +240,67 @@ async fn a_timeline_follows_what_happens_to_its_messages() {
     })
     .await;
 
+    // An edit cannot make a message an answer.
+    let last = binh.send_text(&room_id, "Mai nhé").await.unwrap();
+    binh_room
+        .send_raw("m.room.message", edit(&last, "Mốt nhé"))
+        .await
+        .unwrap();
+    becomes("an edit is only an edit", &an_shown, |shown| {
+        matches!(&messages(shown).last().unwrap().message, Some(Message::Content(event))
+            if event["content"]["body"] == "Mốt nhé" && event["content"].get("m.relates_to").is_none())
+    })
+    .await;
+
+    // What happened to the room is no message, taken back or saying it edits one.
+    let topic = an_room.set_room_topic("Họp").await.unwrap().event_id;
+    an_room.redact(&topic, None, None).await.unwrap();
+    an_room
+        .send_state_event_raw("test.state", "", edit(&last, "Ẩn"))
+        .await
+        .unwrap();
+    becomes("changes of the room", &binh_shown, |shown| {
+        let of_type = |event_type: &str| {
+            shown.items.iter().find(|item| {
+                matches!(&item.message, Some(Message::Content(event)) if event["type"] == event_type)
+            })
+        };
+        of_type("m.room.topic").is_some_and(|item| item.taken_back.is_some())
+            && of_type("test.state").is_some()
+            && bodies(shown).last() == Some(&Some("Mốt nhé"))
+    })
+    .await;
+
+    // Reading an old message again, as on another device, does not make the later ones unread.
+    let own_place = |shown: &Shown| {
+        shown
+            .items
+            .iter()
+            .position(|item| reader_ids(item).contains(&"@binh:bridge.test"))
+    };
+    binh.mark_read_to(&room_id, &EventId::parse(&last).unwrap(), false)
+        .await
+        .unwrap();
+    let place = own_place(&*an_shown.lock().await);
+    binh.mark_read_to(&room_id, &EventId::parse(&first).unwrap(), false)
+        .await
+        .unwrap();
+    // The homeserver tells of a receipt before the message sent after it.
+    let after = an.send_text(&room_id, "Sau đó").await.unwrap();
+    reads(&binh, &room_id, &after, "Sau đó").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let receipt = binh_room
+        .load_user_receipt(
+            ReceiptType::Read,
+            &ReceiptThread::Unthreaded,
+            binh.sdk().user_id().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(receipt.0, first);
+    assert!(own_place(&*an_shown.lock().await) >= place);
+
     // A message in clear is told for what it is.
     an.sdk()
         .send(
@@ -294,6 +368,22 @@ async fn older_messages_come_in_pages() {
         .await
         .unwrap();
     away.start_sync();
+    // Opened before, the timeline would join the new messages with what it told.
+    eventually("the sync", || async {
+        let cache = away.sdk().event_cache().unwrap();
+        let events = cache
+            .room(&room_id)
+            .await
+            .unwrap()
+            .0
+            .events()
+            .await
+            .unwrap();
+        events
+            .iter()
+            .any(|event| event.event_id().is_some_and(|id| id == last.as_str()))
+    })
+    .await;
     let shown = timeline(&away, &room_id);
     becomes("the newest messages", &shown, |shown| {
         bodies(shown).last() == Some(&Some("Tin 120"))
@@ -367,6 +457,73 @@ async fn messages_become_readable_once_their_keys_come() {
     new.recover(&recovery_key).await.unwrap();
     becomes("decrypted later", &shown, |shown| {
         bodies(shown) == [Some("Bí mật"), Some("Bí mật nữa")]
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_many_messages_does_not_lose_those_before() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&binh, &an).await;
+    let send = async |numbers: std::ops::RangeInclusive<usize>| {
+        let mut last = String::new();
+        for number in numbers {
+            last = binh
+                .send_text(&room_id, &format!("Tin {number}"))
+                .await
+                .unwrap();
+        }
+        EventId::parse(&last).unwrap()
+    };
+    let last = send(1..=30).await;
+    let shown = timeline(&an, &room_id);
+    becomes("the messages", &shown, |shown| {
+        bodies(shown).last() == Some(&Some("Tin 30"))
+    })
+    .await;
+    an.mark_read_to(&room_id, &last, false).await.unwrap();
+    while an.load_older(&room_id, 50).await.unwrap() {}
+    eventually("all of them", || async {
+        messages(&*shown.lock().await).len() == 30
+    })
+    .await;
+
+    // More than one sync brings: the list stays whole, with nothing asked by the app.
+    an.stop_sync().await;
+    shown.lock().await.fewest = usize::MAX;
+    send(31..=100).await;
+    an.start_sync();
+    becomes("the missed messages", &shown, |shown| {
+        messages(shown).len() == 100 && bodies(shown).last() == Some(&Some("Tin 100"))
+    })
+    .await;
+    {
+        let shown = shown.lock().await;
+        assert!(shown.fewest >= 30, "only {} were left", shown.fewest);
+        assert_eq!(shown.cuts, 0);
+    }
+
+    // Far more: it starts again from the newest, says so, and the others can be loaded.
+    an.stop_sync().await;
+    send(101..=500).await;
+    an.start_sync();
+    becomes("the newest messages", &shown, |shown| {
+        bodies(shown).last() == Some(&Some("Tin 500"))
+    })
+    .await;
+    assert_eq!(shown.lock().await.cuts, 1);
+    while an.load_older(&room_id, 50).await.unwrap() {}
+    let expected: Vec<_> = (1..=500).map(|number| format!("Tin {number}")).collect();
+    becomes("everything, in order and once", &shown, |shown| {
+        bodies(shown)
+            .into_iter()
+            .eq(expected.iter().map(|text| Some(text.as_str())))
     })
     .await;
 }

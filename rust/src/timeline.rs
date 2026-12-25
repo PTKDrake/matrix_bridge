@@ -8,6 +8,7 @@ use std::{
 use matrix_sdk::{
     Client, Room, RoomMemberships,
     deserialized_responses::{TimelineEvent, TimelineEventKind},
+    event_cache::RoomEventCache,
     ruma::{
         EventId, RoomId,
         api::client::receipt::create_receipt::v3::ReceiptType as SentReceipt,
@@ -31,6 +32,10 @@ use crate::{
 const SETTLE: Duration = Duration::from_millis(50);
 /// How many batches are asked for until one has something to show.
 const OLDER_BATCHES: usize = 10;
+/// How far, and how long, the messages missed while away are looked for to join them with those before.
+const REJOIN_BATCHES: usize = 6;
+const REJOIN_BATCH: u16 = 50;
+const REJOIN_WAIT: Duration = Duration::from_secs(5);
 
 /// Replaces `removed` items from `index` on with `items`. The first update has everything the device holds.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -40,6 +45,9 @@ pub struct TimelineUpdate {
     pub items: Vec<TimelineItem>,
     /// Who else is typing now.
     pub typing: Vec<String>,
+    /// The device was away for so many messages that the items before them are gone from the timeline. `load_older`
+    /// brings them back, also after it told that there were no more.
+    pub was_cut: bool,
 }
 
 /// An event of the room, oldest first. Edits and reactions are part of what they are about, not items.
@@ -49,7 +57,7 @@ pub struct TimelineItem {
     pub sender: String,
     /// In milliseconds, as every time here.
     pub sent_at: u64,
-    /// The event with its last edit applied; none when it was taken back.
+    /// The event with its last edit applied; none for a message taken back. A state event stays, with what is left of it.
     pub message: Option<Message>,
     /// False for state events, which never are, and for a message sent in clear: the homeserver could have written it.
     pub is_encrypted: bool,
@@ -87,7 +95,7 @@ impl BridgeClient {
         let room = self.room(room_id)?;
         let (updates, receiver) = mpsc::channel(8);
         let task = tokio::spawn(async move {
-            // It fails only when the store does; the receiver then ends.
+            // It fails only when the store cannot be read at all; the receiver then ends.
             let _ = follow(room, updates).await;
         });
         let mut timelines = self.timelines.lock().expect("timelines lock");
@@ -117,24 +125,46 @@ impl BridgeClient {
         Ok(true)
     }
 
-    /// Marks a room as read up to one event. With `private`, the others are not told.
+    /// Marks a room as read up to one event. With `private`, the others are not told. The homeserver keeps what the user
+    /// read further, as on another device.
     pub async fn mark_read_to(
         &self,
         room_id: &RoomId,
         event_id: &EventId,
         private: bool,
     ) -> Result<()> {
+        let room = self.room(room_id)?;
         let receipt = if private {
             SentReceipt::ReadPrivate
         } else {
             SentReceipt::Read
         };
         // It clears the mark of the user as well.
-        self.room(room_id)?
-            .send_single_receipt(receipt, ReceiptThread::Unthreaded, event_id.to_owned())
+        room.send_single_receipt(receipt, ReceiptThread::Unthreaded, event_id.to_owned())
             .await
             .map_err(sdk)
     }
+}
+
+/// After missing many messages the SDK keeps only the newest: loads back until `event_id` is there again.
+async fn rejoin(cache: &RoomEventCache, event_id: &str) -> Result<()> {
+    for _ in 0..REJOIN_BATCHES {
+        let found = cache
+            .pagination()
+            .run_backwards_once(REJOIN_BATCH)
+            .await
+            .map_err(sdk)?;
+        if found.reached_start || has(&found.events, event_id) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn has(events: &[TimelineEvent], event_id: &str) -> bool {
+    events
+        .iter()
+        .any(|event| event.event_id().is_some_and(|id| id == event_id))
 }
 
 async fn follow(room: Room, updates: mpsc::Sender<TimelineUpdate>) -> Result<()> {
@@ -145,13 +175,16 @@ async fn follow(room: Room, updates: mpsc::Sender<TimelineUpdate>) -> Result<()>
     let mut synced = room.subscribe_to_updates();
     let (_typing_handler, mut typing) = room.subscribe_to_typing_notifications();
 
-    let mut told = Vec::new();
+    let mut told: Vec<TimelineItem> = Vec::new();
     let mut told_typing = Vec::new();
     let mut now_typing: Vec<String> = Vec::new();
     let mut is_first = true;
     loop {
-        let items = read(&client, &room, cache.events().await.map_err(sdk)?).await?;
+        // When the store fails, the app keeps what it was told until the next change.
+        let now = current(&client, &room, &cache, told.first()).await;
+        let (items, was_cut) = now.unwrap_or_else(|_| (told.clone(), false));
         let mut update = splice(&told, &items);
+        update.was_cut = was_cut;
         if is_first || update.removed > 0 || !update.items.is_empty() || now_typing != told_typing {
             update.typing.clone_from(&now_typing);
             if updates.send(update).await.is_err() {
@@ -188,6 +221,26 @@ async fn follow(room: Room, updates: mpsc::Sender<TimelineUpdate>) -> Result<()>
     }
 }
 
+/// The items now, and whether `oldest`, the first of those before, could not be kept.
+async fn current(
+    client: &Client,
+    room: &Room,
+    cache: &RoomEventCache,
+    oldest: Option<&TimelineItem>,
+) -> Result<(Vec<TimelineItem>, bool)> {
+    let mut events = cache.events().await.map_err(sdk)?;
+    let mut was_cut = false;
+    if let Some(oldest) = oldest
+        && !has(&events, &oldest.event_id)
+    {
+        // With no answer in time, what is new is told without what was before.
+        let _ = tokio::time::timeout(REJOIN_WAIT, rejoin(cache, &oldest.event_id)).await;
+        events = cache.events().await.map_err(sdk)?;
+        was_cut = !has(&events, &oldest.event_id);
+    }
+    Ok((read(client, room, events).await?, was_cut))
+}
+
 fn is_closed<T>(update: &std::result::Result<T, RecvError>) -> bool {
     matches!(update, Err(RecvError::Closed))
 }
@@ -206,6 +259,7 @@ fn splice(before: &[TimelineItem], after: &[TimelineItem]) -> TimelineUpdate {
         removed: before.len() - index - same_end,
         items: after[index..after.len() - same_end].to_vec(),
         typing: Vec::new(),
+        was_cut: false,
     }
 }
 
@@ -259,7 +313,9 @@ async fn read(
     }
 
     for item in &mut items {
-        if item.taken_back.is_some() {
+        if item.taken_back.is_some()
+            || matches!(&item.message, Some(Message::Content(event)) if is_state(event))
+        {
             continue;
         }
         item.reactions = reactions.remove(&item.event_id).unwrap_or_default();
@@ -271,13 +327,14 @@ async fn read(
                 .rev()
                 .find_map(|edit| edited(edit, &item.sender, item.is_encrypted))
         {
-            // An edit does not repeat what the message answers.
+            // What the message answers is not changed by an edit, which does not repeat it.
             let relation = shown["content"].get("m.relates_to").cloned();
             shown["content"] = edited;
-            if let Some(relation) = relation
-                && let Some(content) = shown["content"].as_object_mut()
-            {
-                content.insert("m.relates_to".to_owned(), relation);
+            if let Some(content) = shown["content"].as_object_mut() {
+                content.remove("m.relates_to");
+                if let Some(relation) = relation {
+                    content.insert("m.relates_to".to_owned(), relation);
+                }
             }
             item.is_edited = true;
         }
@@ -336,11 +393,14 @@ async fn read(
 
 fn item(event: &TimelineEvent, event_id: &EventId, sender: String, sent_at: u64) -> TimelineItem {
     let taken_back = taken_back(event);
+    let message = content(event);
+    let is_kept =
+        taken_back.is_none() || matches!(&message, Message::Content(event) if is_state(event));
     TimelineItem {
         event_id: event_id.to_string(),
         sender,
         sent_at,
-        message: taken_back.is_none().then(|| content(event)),
+        message: is_kept.then_some(message),
         is_encrypted: is_encrypted(event),
         is_edited: false,
         taken_back,
@@ -365,8 +425,15 @@ fn content(event: &TimelineEvent) -> Message {
         .map_or(Message::Undecryptable, Message::Content)
 }
 
-/// Edits, reactions and taking back change another event.
+fn is_state(event: &Value) -> bool {
+    event.get("state_key").is_some()
+}
+
+/// Edits, reactions and taking back change another event. A state event never does, whatever it says.
 fn is_item(event: &TimelineEvent) -> bool {
+    if matches!(event.raw().get_field::<Value>("state_key"), Ok(Some(_))) {
+        return true;
+    }
     !matches!(
         event_type(event).as_deref(),
         None | Some("m.reaction" | "m.room.redaction")
@@ -392,6 +459,9 @@ fn edited(edit: &TimelineEvent, sender: &str, was_encrypted: bool) -> Option<Val
     let Message::Content(mut edit) = content(edit) else {
         return None;
     };
+    if edit["type"] != "m.room.message" {
+        return None;
+    }
     Some(edit["content"].get_mut("m.new_content")?.take())
 }
 
@@ -431,6 +501,7 @@ mod tests {
                 removed,
                 items: items(new),
                 typing: Vec::new(),
+                was_cut: false,
             };
             assert_eq!(splice(&items(before), &items(after)), expected);
         }

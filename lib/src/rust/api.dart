@@ -36,7 +36,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Marks a room as read up to its last event. With `private`, the others are not told.
   Future<void> markRead({required String roomId, required bool private});
 
-  /// Marks a room as read up to one event. With `private`, the others are not told.
+  /// Marks a room as read up to one event. With `private`, the others are not told. The homeserver keeps what the user
+  /// read further, as on another device.
   Future<void> markReadTo({
     required String roomId,
     required String eventId,
@@ -563,7 +564,7 @@ class MatrixTimelineItem {
   final String sender;
   final PlatformInt64 sentAt;
 
-  /// The event with its last edit applied; none when it was taken back.
+  /// The event with its last edit applied; none for a message taken back. A state event stays, with what is left of it.
   final MatrixMessage? message;
 
   /// False for state events, which never are, and for a message sent in clear: the homeserver could have written it.
@@ -626,16 +627,25 @@ class MatrixTimelineUpdate {
   /// Who else is typing now.
   final List<String> typing;
 
+  /// The device was away for so many messages that the items before them are gone from the timeline. `load_older`
+  /// brings them back, also after it told that there were no more.
+  final bool wasCut;
+
   const MatrixTimelineUpdate({
     required this.index,
     required this.removed,
     required this.items,
     required this.typing,
+    required this.wasCut,
   });
 
   @override
   int get hashCode =>
-      index.hashCode ^ removed.hashCode ^ items.hashCode ^ typing.hashCode;
+      index.hashCode ^
+      removed.hashCode ^
+      items.hashCode ^
+      typing.hashCode ^
+      wasCut.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -645,7 +655,8 @@ class MatrixTimelineUpdate {
           index == other.index &&
           removed == other.removed &&
           items == other.items &&
-          typing == other.typing;
+          typing == other.typing &&
+          wasCut == other.wasCut;
 }
 
 /// A to-device message that arrived encrypted from a device its owner signed.

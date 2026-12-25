@@ -2963,11 +2963,13 @@ impl SseDecode for crate::api::MatrixTimelineUpdate {
         let mut var_removed = <u32>::sse_decode(deserializer);
         let mut var_items = <Vec<crate::api::MatrixTimelineItem>>::sse_decode(deserializer);
         let mut var_typing = <Vec<String>>::sse_decode(deserializer);
+        let mut var_wasCut = <bool>::sse_decode(deserializer);
         return crate::api::MatrixTimelineUpdate {
             index: var_index,
             removed: var_removed,
             items: var_items,
             typing: var_typing,
+            was_cut: var_wasCut,
         };
     }
 }
@@ -3609,6 +3611,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MatrixTimelineUpdate {
             self.removed.into_into_dart().into_dart(),
             self.items.into_into_dart().into_dart(),
             self.typing.into_into_dart().into_dart(),
+            self.was_cut.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4131,6 +4134,7 @@ impl SseEncode for crate::api::MatrixTimelineUpdate {
         <u32>::sse_encode(self.removed, serializer);
         <Vec<crate::api::MatrixTimelineItem>>::sse_encode(self.items, serializer);
         <Vec<String>>::sse_encode(self.typing, serializer);
+        <bool>::sse_encode(self.was_cut, serializer);
     }
 }
 

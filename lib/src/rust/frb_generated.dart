@@ -2349,13 +2349,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MatrixTimelineUpdate dco_decode_matrix_timeline_update(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return MatrixTimelineUpdate(
       index: dco_decode_u_32(arr[0]),
       removed: dco_decode_u_32(arr[1]),
       items: dco_decode_list_matrix_timeline_item(arr[2]),
       typing: dco_decode_list_String(arr[3]),
+      wasCut: dco_decode_bool(arr[4]),
     );
   }
 
@@ -3103,11 +3104,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_removed = sse_decode_u_32(deserializer);
     var var_items = sse_decode_list_matrix_timeline_item(deserializer);
     var var_typing = sse_decode_list_String(deserializer);
+    var var_wasCut = sse_decode_bool(deserializer);
     return MatrixTimelineUpdate(
       index: var_index,
       removed: var_removed,
       items: var_items,
       typing: var_typing,
+      wasCut: var_wasCut,
     );
   }
 
@@ -3904,6 +3907,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.removed, serializer);
     sse_encode_list_matrix_timeline_item(self.items, serializer);
     sse_encode_list_String(self.typing, serializer);
+    sse_encode_bool(self.wasCut, serializer);
   }
 
   @protected
@@ -4093,7 +4097,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
         private: private,
       );
 
-  /// Marks a room as read up to one event. With `private`, the others are not told.
+  /// Marks a room as read up to one event. With `private`, the others are not told. The homeserver keeps what the user
+  /// read further, as on another device.
   Future<void> markReadTo({
     required String roomId,
     required String eventId,
