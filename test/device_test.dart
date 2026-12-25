@@ -262,6 +262,70 @@ require_exp = true
     }
   });
 
+  test('the timeline of a room follows what is said in it', () async {
+    final ngoc = await device('ngoc', 'NGOC1');
+    final other = await login('ngoc', 'NGOC2');
+    final token = other['access_token'] as String;
+    final created = await send('POST', 'createRoom', token, {'name': 'Dự án'});
+    final roomId = created['room_id'] as String;
+    for (var tries = 0; ; tries++) {
+      try {
+        await ngoc.loadOlder(roomId: roomId, count: 20);
+        break;
+      } on MatrixException {
+        // The first sync has not brought the room yet.
+        if (tries == 100) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+
+    final items = <MatrixTimelineItem>[];
+    final changes = StreamController<void>.broadcast();
+    final timeline = ngoc.timeline(roomId: roomId).listen((update) {
+      items.replaceRange(
+        update.index,
+        update.index + update.removed,
+        update.items,
+      );
+      changes.add(null);
+    });
+    await changes.stream.first;
+    expect(
+      items.map((item) => jsonDecode(item.message!.event!)['type']),
+      containsAllInOrder(['m.room.create', 'm.room.name']),
+    );
+
+    final said = changes.stream.firstWhere(
+      (_) => items.last.message?.event?.contains('Chào') ?? false,
+    );
+    final sent = await send(
+      'PUT',
+      'rooms/$roomId/send/m.room.message/1',
+      token,
+      {'msgtype': 'm.text', 'body': 'Chào'},
+    );
+    await said.timeout(const Duration(seconds: 20));
+    expect(items.last.eventId, sent['event_id']);
+    expect(items.last.isEncrypted, false);
+    expect(items.last.readers.single.userId, '@ngoc:bridge.test');
+    await ngoc.markReadTo(
+      roomId: roomId,
+      eventId: items.last.eventId,
+      private: true,
+    );
+
+    // It ends only with the next change of the room.
+    unawaited(timeline.cancel());
+    expect(
+      await ngoc
+          .timeline(roomId: '!unknown:bridge.test')
+          .toList()
+          .timeout(const Duration(seconds: 5)),
+      isEmpty,
+    );
+    ngoc.dispose();
+  });
+
   test('the list of rooms starts with an invitation and follows it', () async {
     final giang = await device('giang', 'GIANG1');
     final states = StreamIterator(giang.syncState());
@@ -303,9 +367,8 @@ require_exp = true
       {'actions': <String>[], 'conditions': <Object>[]},
     );
     expect(
-      (await ruled.timeout(
-        const Duration(seconds: 20),
-      )).accountData['m.push_rules'],
+      (await ruled.timeout(const Duration(seconds: 20)))
+          .accountData['m.push_rules'],
       contains('test.rule'),
     );
 
@@ -361,9 +424,9 @@ require_exp = true
     final main = await device('em', 'EM1');
     await main.createIdentity();
     final store = '${data.path}/EM1';
-    final library = File(
-      'rust/target/release/libmatrix_bridge.so',
-    ).absolute.path;
+    final library = File('rust/target/release/libmatrix_bridge.so')
+        .absolute
+        .path;
 
     // As the isolate Firebase starts for a push while the app runs in the background.
     final seen = await Isolate.run(_inBackground(library, url, store));

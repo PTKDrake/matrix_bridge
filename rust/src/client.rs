@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use matrix_sdk::{
     AuthSession, Client, SessionMeta, SessionTokens,
@@ -97,6 +97,7 @@ pub struct BridgeClient {
     sync: std::sync::Mutex<Option<JoinHandle<()>>>,
     sync_state: watch::Sender<SyncState>,
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
+    pub(crate) timelines: std::sync::Mutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
 }
 
 impl BridgeClient {
@@ -139,6 +140,7 @@ impl BridgeClient {
             sync: std::sync::Mutex::new(None),
             sync_state: watch::Sender::new(SyncState::Waiting),
             rooms: std::sync::Mutex::new(None),
+            timelines: std::sync::Mutex::default(),
         })
     }
 
@@ -511,6 +513,9 @@ impl BridgeClient {
 impl Drop for BridgeClient {
     fn drop(&mut self) {
         if let Some(task) = self.rooms.lock().expect("rooms lock").take() {
+            task.abort();
+        }
+        for task in self.timelines.lock().expect("timelines lock").values() {
             task.abort();
         }
         if let Some(task) = self.sync.lock().expect("sync lock").take() {

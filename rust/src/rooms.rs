@@ -13,7 +13,6 @@ use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     ruma::{
         EventId, OwnedMxcUri, OwnedRoomId, RoomId, UserId,
-        api::client::receipt::create_receipt::v3::ReceiptType as SentReceipt,
         events::{
             AnyGlobalAccountDataEvent, GlobalAccountDataEventType, RoomAccountDataEventType,
             StateEventType,
@@ -136,24 +135,19 @@ impl BridgeClient {
 
     /// Marks a room as read up to its last event. With `private`, the others are not told.
     pub async fn mark_read(&self, room_id: &RoomId, private: bool) -> Result<()> {
-        let room = self.room(room_id)?;
         let events = cached(&self.client, room_id)
             .await?
             .events()
             .await
             .map_err(sdk)?;
         let Some(last) = events.iter().rev().find_map(|event| event.event_id()) else {
-            return room.set_unread_flag(false).await.map_err(sdk);
+            return self
+                .room(room_id)?
+                .set_unread_flag(false)
+                .await
+                .map_err(sdk);
         };
-        let receipt = if private {
-            SentReceipt::ReadPrivate
-        } else {
-            SentReceipt::Read
-        };
-        // It clears the mark of the user as well.
-        room.send_single_receipt(receipt, ReceiptThread::Unthreaded, last.to_owned())
-            .await
-            .map_err(sdk)
+        self.mark_read_to(room_id, last, private).await
     }
 
     pub async fn mark_unread(&self, room_id: &RoomId) -> Result<()> {
@@ -178,14 +172,14 @@ impl BridgeClient {
             .map_err(sdk)
     }
 
-    fn room(&self, room_id: &RoomId) -> Result<Room> {
+    pub(crate) fn room(&self, room_id: &RoomId) -> Result<Room> {
         self.client
             .get_room(room_id)
             .ok_or(BridgeError::UnknownRoom)
     }
 }
 
-async fn cached(client: &Client, room_id: &RoomId) -> Result<RoomEventCache> {
+pub(crate) async fn cached(client: &Client, room_id: &RoomId) -> Result<RoomEventCache> {
     let cache = client.event_cache().ok_or(BridgeError::UnknownRoom)?;
     let (room, _) = cache.room(room_id).await.map_err(sdk)?;
     Ok(room)
@@ -573,12 +567,12 @@ async fn last_message(room: &Room, request: &RoomsRequest) -> Result<Option<Last
     }))
 }
 
-fn event_type(event: &TimelineEvent) -> Option<String> {
+pub(crate) fn event_type(event: &TimelineEvent) -> Option<String> {
     event.raw().get_field("type").ok()?
 }
 
 /// What an event says it does to another one. An encrypted event says it in clear.
-fn relation(event: &TimelineEvent) -> Option<Value> {
+pub(crate) fn relation(event: &TimelineEvent) -> Option<Value> {
     let mut content: Value = event.raw().get_field("content").ok()??;
     Some(content.get_mut("m.relates_to")?.take())
 }
@@ -596,7 +590,7 @@ fn is_message(event: &TimelineEvent) -> bool {
 }
 
 /// Coming and going says nothing about having read.
-fn is_membership(event: &TimelineEvent) -> bool {
+pub(crate) fn is_membership(event: &TimelineEvent) -> bool {
     event_type(event).as_deref() == Some("m.room.member")
 }
 

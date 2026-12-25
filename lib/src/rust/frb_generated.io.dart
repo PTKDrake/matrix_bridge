@@ -150,6 +150,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<MatrixTimelineUpdate>
+  dco_decode_StreamSink_matrix_timeline_update_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<MatrixToDevice> dco_decode_StreamSink_matrix_to_device_Sse(
     dynamic raw,
   );
@@ -173,6 +177,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixRoomsRequest dco_decode_box_autoadd_matrix_rooms_request(dynamic raw);
 
   @protected
+  MatrixTakenBack dco_decode_box_autoadd_matrix_taken_back(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -182,6 +189,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<MatrixReaction> dco_decode_list_matrix_reaction(dynamic raw);
+
+  @protected
+  List<MatrixReader> dco_decode_list_matrix_reader(dynamic raw);
+
+  @protected
   List<MatrixRoomMember> dco_decode_list_matrix_room_member(dynamic raw);
 
   @protected
@@ -189,6 +202,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MatrixStateContent> dco_decode_list_matrix_state_content(dynamic raw);
+
+  @protected
+  List<MatrixTimelineItem> dco_decode_list_matrix_timeline_item(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -215,6 +231,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixMessageState dco_decode_matrix_message_state(dynamic raw);
 
   @protected
+  MatrixReaction dco_decode_matrix_reaction(dynamic raw);
+
+  @protected
+  MatrixReader dco_decode_matrix_reader(dynamic raw);
+
+  @protected
   MatrixRoomMember dco_decode_matrix_room_member(dynamic raw);
 
   @protected
@@ -231,6 +253,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixSyncState dco_decode_matrix_sync_state(dynamic raw);
+
+  @protected
+  MatrixTakenBack dco_decode_matrix_taken_back(dynamic raw);
+
+  @protected
+  MatrixTimelineItem dco_decode_matrix_timeline_item(dynamic raw);
+
+  @protected
+  MatrixTimelineUpdate dco_decode_matrix_timeline_update(dynamic raw);
 
   @protected
   MatrixToDevice dco_decode_matrix_to_device(dynamic raw);
@@ -253,7 +284,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixMessage? dco_decode_opt_box_autoadd_matrix_message(dynamic raw);
 
   @protected
+  MatrixTakenBack? dco_decode_opt_box_autoadd_matrix_taken_back(dynamic raw);
+
+  @protected
   (String, String) dco_decode_record_string_string(dynamic raw);
+
+  @protected
+  int dco_decode_u_16(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -381,6 +418,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<MatrixTimelineUpdate>
+  sse_decode_StreamSink_matrix_timeline_update_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<MatrixToDevice> sse_decode_StreamSink_matrix_to_device_Sse(
     SseDeserializer deserializer,
   );
@@ -410,6 +453,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MatrixTakenBack sse_decode_box_autoadd_matrix_taken_back(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -417,6 +465,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<MatrixReaction> sse_decode_list_matrix_reaction(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MatrixReader> sse_decode_list_matrix_reader(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<MatrixRoomMember> sse_decode_list_matrix_room_member(
@@ -430,6 +488,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MatrixStateContent> sse_decode_list_matrix_state_content(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MatrixTimelineItem> sse_decode_list_matrix_timeline_item(
     SseDeserializer deserializer,
   );
 
@@ -464,6 +527,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MatrixReaction sse_decode_matrix_reaction(SseDeserializer deserializer);
+
+  @protected
+  MatrixReader sse_decode_matrix_reader(SseDeserializer deserializer);
+
+  @protected
   MatrixRoomMember sse_decode_matrix_room_member(SseDeserializer deserializer);
 
   @protected
@@ -490,6 +559,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixSyncState sse_decode_matrix_sync_state(SseDeserializer deserializer);
 
   @protected
+  MatrixTakenBack sse_decode_matrix_taken_back(SseDeserializer deserializer);
+
+  @protected
+  MatrixTimelineItem sse_decode_matrix_timeline_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixTimelineUpdate sse_decode_matrix_timeline_update(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MatrixToDevice sse_decode_matrix_to_device(SseDeserializer deserializer);
 
   @protected
@@ -512,9 +594,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MatrixTakenBack? sse_decode_opt_box_autoadd_matrix_taken_back(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   (String, String) sse_decode_record_string_string(
     SseDeserializer deserializer,
   );
+
+  @protected
+  int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -665,6 +755,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_matrix_timeline_update_Sse(
+    RustStreamSink<MatrixTimelineUpdate> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_matrix_to_device_Sse(
     RustStreamSink<MatrixToDevice> self,
     SseSerializer serializer,
@@ -701,6 +797,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_matrix_taken_back(
+    MatrixTakenBack self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -708,6 +810,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_matrix_reaction(
+    List<MatrixReaction> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_matrix_reader(
+    List<MatrixReader> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_matrix_room_member(
@@ -724,6 +838,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_matrix_state_content(
     List<MatrixStateContent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_matrix_timeline_item(
+    List<MatrixTimelineItem> self,
     SseSerializer serializer,
   );
 
@@ -770,6 +890,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_matrix_reaction(
+    MatrixReaction self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_reader(MatrixReader self, SseSerializer serializer);
+
+  @protected
   void sse_encode_matrix_room_member(
     MatrixRoomMember self,
     SseSerializer serializer,
@@ -806,6 +935,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_matrix_taken_back(
+    MatrixTakenBack self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_timeline_item(
+    MatrixTimelineItem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_timeline_update(
+    MatrixTimelineUpdate self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_matrix_to_device(
     MatrixToDevice self,
     SseSerializer serializer,
@@ -836,10 +983,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_matrix_taken_back(
+    MatrixTakenBack? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_record_string_string(
     (String, String) self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_u_16(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

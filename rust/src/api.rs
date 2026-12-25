@@ -12,8 +12,8 @@ use tokio::runtime::Handle;
 
 use crate::{
     BridgeClient, BridgeError, ClientConfig, IdentityReset, IncomingVerification, Message, QrFlow,
-    RoomSummary, RoomsRequest, RoomsUpdate, Session, SyncState, VerificationFlow,
-    frb_generated::StreamSink,
+    RoomSummary, RoomsRequest, RoomsUpdate, Session, SyncState, TimelineItem, TimelineUpdate,
+    VerificationFlow, frb_generated::StreamSink,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +334,47 @@ impl MatrixDevice {
         Ok(self.client().mark_read(&room_id, private).await?)
     }
 
+    /// Marks a room as read up to one event. With `private`, the others are not told. The homeserver keeps what the user
+    /// read further, as on another device.
+    pub async fn mark_read_to(
+        &self,
+        room_id: String,
+        event_id: String,
+        private: bool,
+    ) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let event_id = EventId::parse(event_id).map_err(invalid)?;
+        Ok(self
+            .client()
+            .mark_read_to(&room_id, &event_id, private)
+            .await?)
+    }
+
+    /// The messages of a room, starting with those in the store, until Dart stops listening. A room has one timeline:
+    /// a new one ends the one before. The stream ends at once for a room the device does not know.
+    pub async fn timeline(&self, room_id: String, sink: StreamSink<MatrixTimelineUpdate>) {
+        // An error returned here would not reach Dart: a stream has only what its sink gives.
+        let Ok(room_id) = RoomId::parse(room_id) else {
+            return;
+        };
+        let Ok(mut updates) = self.client().timeline(&room_id) else {
+            return;
+        };
+        self.runtime.spawn(async move {
+            while let Some(update) = updates.recv().await {
+                if sink.add(update.into()).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Brings about `count` older messages into the timeline of a room. Tells whether there are more.
+    pub async fn load_older(&self, room_id: String, count: u16) -> Answer<bool> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().load_older(&room_id, count).await?)
+    }
+
     /// A picture that is not encrypted, as the avatar of a room is, cropped to a square of `size` pixels by the
     /// homeserver. The store keeps it.
     pub async fn thumbnail(&self, url: String, size: u32) -> Answer<Vec<u8>> {
@@ -535,6 +576,103 @@ impl From<RoomSummary> for MatrixRoomSummary {
                 })
                 .collect(),
             account_data: json_by_type(room.account_data),
+        }
+    }
+}
+
+/// Replaces `removed` items from `index` on with `items`. The first update has everything the device holds.
+#[derive(Debug, Clone)]
+pub struct MatrixTimelineUpdate {
+    pub index: u32,
+    pub removed: u32,
+    pub items: Vec<MatrixTimelineItem>,
+    /// Who else is typing now.
+    pub typing: Vec<String>,
+    /// The device was away for so many messages that the items before them are gone from the timeline. `load_older`
+    /// brings them back, also after it told that there were no more.
+    pub was_cut: bool,
+}
+
+/// An event of the room, oldest first. Edits and reactions are part of what they are about, not items.
+#[derive(Debug, Clone)]
+pub struct MatrixTimelineItem {
+    pub event_id: String,
+    pub sender: String,
+    pub sent_at: i64,
+    /// The event with its last edit applied; none for a message taken back. A state event stays, with what is left of it.
+    pub message: Option<MatrixMessage>,
+    /// False for state events, which never are, and for a message sent in clear: the homeserver could have written it.
+    pub is_encrypted: bool,
+    pub is_edited: bool,
+    pub taken_back: Option<MatrixTakenBack>,
+    /// In the order they came.
+    pub reactions: Vec<MatrixReaction>,
+    /// Who read up to this item and no further, the user too. Someone who read less than what is loaded is on no item.
+    pub readers: Vec<MatrixReader>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixTakenBack {
+    pub by: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixReaction {
+    pub event_id: String,
+    pub sender: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixReader {
+    pub user_id: String,
+    pub at: Option<i64>,
+}
+
+impl From<TimelineUpdate> for MatrixTimelineUpdate {
+    fn from(update: TimelineUpdate) -> Self {
+        let count = |count| u32::try_from(count).unwrap_or(u32::MAX);
+        Self {
+            index: count(update.index),
+            removed: count(update.removed),
+            items: update.items.into_iter().map(Into::into).collect(),
+            typing: update.typing,
+            was_cut: update.was_cut,
+        }
+    }
+}
+
+impl From<TimelineItem> for MatrixTimelineItem {
+    fn from(item: TimelineItem) -> Self {
+        Self {
+            event_id: item.event_id,
+            sender: item.sender,
+            sent_at: item.sent_at.cast_signed(),
+            message: item.message.map(shown),
+            is_encrypted: item.is_encrypted,
+            is_edited: item.is_edited,
+            taken_back: item.taken_back.map(|taken_back| MatrixTakenBack {
+                by: taken_back.by,
+                at: taken_back.at.cast_signed(),
+            }),
+            reactions: item
+                .reactions
+                .into_iter()
+                .map(|reaction| MatrixReaction {
+                    event_id: reaction.event_id,
+                    sender: reaction.sender,
+                    key: reaction.key,
+                })
+                .collect(),
+            readers: item
+                .readers
+                .into_iter()
+                .map(|reader| MatrixReader {
+                    user_id: reader.user_id,
+                    at: reader.at.map(u64::cast_signed),
+                })
+                .collect(),
         }
     }
 }
