@@ -76,14 +76,41 @@ jobs:
         working-directory: rust
       - run: cargo test
         working-directory: rust
+      # Only `flutter test` loads this library, so it skips the slow optimisation for size of the apps.
       - run: cargo build --release
         working-directory: rust
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
 
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # The slow Android build runs for a pull request only when it changes how the library is built. Main always builds.
+      - id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ] && git diff --quiet "$BASE...HEAD" -- .github/workflows android example hook pubspec.yaml pubspec.lock rust/Cargo.toml rust/Cargo.lock rust/rust-toolchain.toml rust/src/android.rs; then
+            echo "android=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=true" >> "$GITHUB_OUTPUT"
+          fi
+
   android:
     name: Android release build and size
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

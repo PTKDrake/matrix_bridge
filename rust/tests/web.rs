@@ -196,6 +196,11 @@ async fn a_new_app_scans_the_code_of_a_verified_web() {
     binh.create_identity().await.unwrap();
 
     let app = server.device("an", "APP1").await;
+    // A device ignores the request of one it has not heard of yet.
+    eventually("the web knows the app", || async {
+        web.call("knows", json!({ "deviceId": "APP1" })).await == json!(true)
+    })
+    .await;
     let flow = app.request_verification().await.unwrap();
     let code = web.call("acceptVerification", json!({})).await;
     let methods = flow.ready().await.unwrap();
