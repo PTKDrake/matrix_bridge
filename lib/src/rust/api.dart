@@ -137,6 +137,12 @@ enum MatrixErrorKind {
   unsupportedVerification,
   verificationCancelled,
   invalidQrCode,
+
+  /// What the user typed is no recovery key: a character is missing, wrong or too many.
+  malformedRecoveryKey,
+
+  /// A recovery key that was replaced, or one of another account.
+  wrongRecoveryKey,
   unsupportedAuth,
 
   /// The homeserver, the network or the store failed.

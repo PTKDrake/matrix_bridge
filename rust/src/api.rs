@@ -36,6 +36,10 @@ pub enum MatrixErrorKind {
     UnsupportedVerification,
     VerificationCancelled,
     InvalidQrCode,
+    /// What the user typed is no recovery key: a character is missing, wrong or too many.
+    MalformedRecoveryKey,
+    /// A recovery key that was replaced, or one of another account.
+    WrongRecoveryKey,
     UnsupportedAuth,
     /// The homeserver, the network or the store failed.
     Other,
@@ -63,6 +67,8 @@ impl From<BridgeError> for MatrixException {
             BridgeError::UnsupportedVerification => MatrixErrorKind::UnsupportedVerification,
             BridgeError::VerificationCancelled(_) => MatrixErrorKind::VerificationCancelled,
             BridgeError::InvalidQrCode => MatrixErrorKind::InvalidQrCode,
+            BridgeError::MalformedRecoveryKey => MatrixErrorKind::MalformedRecoveryKey,
+            BridgeError::WrongRecoveryKey => MatrixErrorKind::WrongRecoveryKey,
             BridgeError::UnsupportedAuth => MatrixErrorKind::UnsupportedAuth,
             BridgeError::Sdk(_) => MatrixErrorKind::Other,
         };

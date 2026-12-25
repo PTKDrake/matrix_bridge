@@ -9,7 +9,8 @@ use matrix_sdk::{
     },
     encryption::{
         BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
-        recovery::IdentityResetHandle,
+        recovery::{IdentityResetHandle, RecoveryError},
+        secret_storage::SecretStorageError,
     },
     ruma::{
         EventId, OwnedRoomId, RoomId, UserId,
@@ -17,7 +18,9 @@ use matrix_sdk::{
         events::{room::message::RoomMessageEventContent, secret::request::SecretName},
     },
 };
-use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
+use matrix_sdk_base::crypto::{
+    CollectStrategy, DecryptionSettings, TrustRequirement, secret_storage::DecodeError,
+};
 use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
@@ -313,7 +316,8 @@ impl BridgeClient {
         Ok(key)
     }
 
-    /// Verifies this device with the recovery key and gives it the keys of the history.
+    /// Verifies this device with the recovery key and gives it the keys of the history. White space in the key does not
+    /// matter. `MalformedRecoveryKey` and `WrongRecoveryKey` change nothing.
     pub async fn recover(&self, recovery_key: &str) -> Result<()> {
         // The identity must be known before its private keys can be imported.
         if self.trust().await? == DeviceTrust::NoIdentity {
@@ -324,7 +328,7 @@ impl BridgeClient {
             .recovery()
             .recover(recovery_key)
             .await
-            .map_err(sdk)
+            .map_err(recovery_error)
     }
 
     /// Replaces the recovery key; the old one stops working.
@@ -499,5 +503,20 @@ impl IdentityReset {
             Some(CrossSigningResetAuthType::Uiaa(info)) => Ok(Some(info.session().to_owned())),
             Some(_) => Err(BridgeError::UnsupportedAuth),
         }
+    }
+}
+
+fn recovery_error(error: RecoveryError) -> BridgeError {
+    match error {
+        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(DecodeError::Mac(_))) => {
+            BridgeError::WrongRecoveryKey
+        }
+        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(
+            DecodeError::Base58(_)
+            | DecodeError::KeyLength(..)
+            | DecodeError::Prefix(..)
+            | DecodeError::Parity(..),
+        )) => BridgeError::MalformedRecoveryKey,
+        error => sdk(error),
     }
 }

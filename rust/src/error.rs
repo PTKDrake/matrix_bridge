@@ -24,6 +24,10 @@ pub enum BridgeError {
     VerificationCancelled(String),
     #[error("the code is not a verification code of this account")]
     InvalidQrCode,
+    #[error("the text is not a recovery key")]
+    MalformedRecoveryKey,
+    #[error("the recovery key does not open the chat identity of this account")]
+    WrongRecoveryKey,
     #[error("the homeserver asked for an authentication this library does not know")]
     UnsupportedAuth,
     #[error(transparent)]
