@@ -5,23 +5,32 @@ use matrix_sdk::{
     authentication::matrix::MatrixSession,
     config::SyncSettings,
     deserialized_responses::{
-        DeviceLinkProblem, TimelineEventKind, VerificationLevel, VerificationState,
+        DeviceLinkProblem, TimelineEvent, TimelineEventKind, VerificationLevel, VerificationState,
     },
     encryption::{
         BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
         recovery::{IdentityResetHandle, RecoveryError},
         secret_storage::SecretStorageError,
+        verification::VerificationRequest,
     },
     ruma::{
         EventId, OwnedRoomId, RoomId, UserId,
-        api::client::{filter::FilterDefinition, keys::get_keys, uiaa::AuthData},
+        api::client::{
+            filter::{FilterDefinition, RoomEventFilter, RoomFilter},
+            keys::get_keys,
+            uiaa::AuthData,
+        },
         events::{room::message::RoomMessageEventContent, secret::request::SecretName},
+        uint,
     },
 };
 use matrix_sdk_base::crypto::{
     CollectStrategy, DecryptionSettings, TrustRequirement, secret_storage::DecodeError,
 };
-use tokio::{sync::broadcast, task::JoinHandle};
+use tokio::{
+    sync::{broadcast, watch},
+    task::JoinHandle,
+};
 
 use crate::{
     error::{BridgeError, Result, sdk},
@@ -66,13 +75,28 @@ pub enum Message {
     UntrustedDevice,
 }
 
+/// Whether the device keeps up with the homeserver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncState {
+    /// Not syncing, or no answer yet.
+    Waiting,
+    /// The last sync was answered.
+    Online,
+    /// The last sync failed; it is tried again.
+    Offline,
+}
+
 pub struct BridgeClient {
     pub(crate) client: Client,
     incoming: broadcast::Sender<IncomingVerification>,
+    /// The verification this device last asked for.
+    pub(crate) asked: tokio::sync::Mutex<Option<VerificationRequest>>,
     pub(crate) signed: broadcast::Sender<crate::history::SignedToDevice>,
     /// Holds the stores, and the brief files `import_room_keys` needs.
     pub(crate) store_path: PathBuf,
     sync: std::sync::Mutex<Option<JoinHandle<()>>>,
+    sync_state: watch::Sender<SyncState>,
+    pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl BridgeClient {
@@ -90,6 +114,8 @@ impl BridgeClient {
                 sender_device_trust_requirement: TrustRequirement::Untrusted,
             })
             .with_enable_share_history_on_invite(true)
+            // Counting what is unread needs the last message that was read, which may be older than what a sync brings.
+            .with_enable_automatic_back_pagination(true)
             .with_encryption_settings(EncryptionSettings {
                 // An identity is created only by `create_identity`, never as a side effect of logging in.
                 auto_enable_cross_signing: false,
@@ -107,9 +133,12 @@ impl BridgeClient {
         Ok(Self {
             client,
             incoming,
+            asked: tokio::sync::Mutex::default(),
             signed,
             store_path: config.store_path,
             sync: std::sync::Mutex::new(None),
+            sync_state: watch::Sender::new(SyncState::Waiting),
+            rooms: std::sync::Mutex::new(None),
         })
     }
 
@@ -148,16 +177,24 @@ impl BridgeClient {
         }
         let mut running = self.sync.lock().expect("sync lock");
         let client = self.client.clone();
+        let state = self.sync_state.clone();
         *running = Some(tokio::spawn(async move {
             let mut delay = Duration::from_millis(500);
-            let filter = FilterDefinition::with_lazy_loading();
-            let settings = SyncSettings::default()
-                .filter(filter.into())
-                .timeout(Duration::from_secs(25));
+            let settings = SyncSettings::default().filter(sync_filter().into());
             loop {
-                match client.sync_once(settings.clone()).await {
-                    Ok(_) => delay = Duration::from_millis(500),
+                // The homeserver answers the first sync, and the first after an error, at once: that tells that the
+                // device is online, and that it has caught up.
+                let wait = match *state.borrow() {
+                    SyncState::Online => Duration::from_secs(25),
+                    SyncState::Waiting | SyncState::Offline => Duration::ZERO,
+                };
+                match client.sync_once(settings.clone().timeout(wait)).await {
+                    Ok(_) => {
+                        state.send_replace(SyncState::Online);
+                        delay = Duration::from_millis(500);
+                    }
                     Err(_) => {
+                        state.send_replace(SyncState::Offline);
                         tokio::time::sleep(delay).await;
                         delay = (delay * 2).min(Duration::from_secs(30));
                     }
@@ -173,7 +210,12 @@ impl BridgeClient {
         let syncing = !task.is_finished();
         task.abort();
         let _ = task.await;
+        self.sync_state.send_replace(SyncState::Waiting);
         syncing
+    }
+
+    pub fn sync_state(&self) -> watch::Receiver<SyncState> {
+        self.sync_state.subscribe()
     }
 
     /// Runs `change`, which replaces the identity, with no sync beside it. A sync that asked for the keys of the
@@ -412,24 +454,7 @@ impl BridgeClient {
             .get_room(room_id)
             .ok_or(BridgeError::UnknownRoom)?;
         let event = room.event(event_id, None).await.map_err(sdk)?;
-        let TimelineEventKind::Decrypted(decrypted) = &event.kind else {
-            return Ok(Message::Undecryptable);
-        };
-        let refused = matches!(
-            decrypted.encryption_info.verification_state,
-            VerificationState::Unverified(
-                VerificationLevel::UnsignedDevice
-                    | VerificationLevel::MismatchedSender
-                    | VerificationLevel::VerificationViolation
-                    | VerificationLevel::None(DeviceLinkProblem::MissingDevice)
-            )
-        );
-        if refused {
-            return Ok(Message::UntrustedDevice);
-        }
-        Ok(Message::Content(
-            event.raw().deserialize_as_unchecked().map_err(sdk)?,
-        ))
+        shown(&event)
     }
 
     /// A message a push announced. When this device has no key for it yet, it waits for the key: from the
@@ -448,7 +473,7 @@ impl BridgeClient {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             } else {
                 let settings = SyncSettings::default()
-                    .filter(FilterDefinition::with_lazy_loading().into())
+                    .filter(sync_filter().into())
                     .timeout(Duration::from_secs(2));
                 self.client.sync_once(settings).await.map_err(sdk)?;
             }
@@ -485,6 +510,9 @@ impl BridgeClient {
 
 impl Drop for BridgeClient {
     fn drop(&mut self) {
+        if let Some(task) = self.rooms.lock().expect("rooms lock").take() {
+            task.abort();
+        }
         if let Some(task) = self.sync.lock().expect("sync lock").take() {
             task.abort();
         }
@@ -504,6 +532,39 @@ impl IdentityReset {
             Some(_) => Err(BridgeError::UnsupportedAuth),
         }
     }
+}
+
+/// Every member of a room, as a list of rooms names them, and enough events to find its last message in most rooms.
+fn sync_filter() -> FilterDefinition {
+    let mut timeline = RoomEventFilter::default();
+    timeline.limit = Some(uint!(20));
+    let mut room = RoomFilter::default();
+    room.timeline = timeline;
+    let mut filter = FilterDefinition::default();
+    filter.room = room;
+    filter
+}
+
+/// An event as this device may show it.
+pub(crate) fn shown(event: &TimelineEvent) -> Result<Message> {
+    let TimelineEventKind::Decrypted(decrypted) = &event.kind else {
+        return Ok(Message::Undecryptable);
+    };
+    let refused = matches!(
+        decrypted.encryption_info.verification_state,
+        VerificationState::Unverified(
+            VerificationLevel::UnsignedDevice
+                | VerificationLevel::MismatchedSender
+                | VerificationLevel::VerificationViolation
+                | VerificationLevel::None(DeviceLinkProblem::MissingDevice)
+        )
+    );
+    if refused {
+        return Ok(Message::UntrustedDevice);
+    }
+    Ok(Message::Content(
+        event.raw().deserialize_as_unchecked().map_err(sdk)?,
+    ))
 }
 
 fn recovery_error(error: RecoveryError) -> BridgeError {

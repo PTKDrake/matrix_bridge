@@ -148,10 +148,17 @@ require_exp = true
     }
 }
 
-impl Drop for Homeserver {
-    fn drop(&mut self) {
+impl Homeserver {
+    /// As when the network is gone. The stores of the devices stay.
+    pub fn stop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
+    }
+}
+
+impl Drop for Homeserver {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

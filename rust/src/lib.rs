@@ -12,10 +12,14 @@ mod error;
 #[rustfmt::skip]
 mod frb_generated;
 mod history;
+mod rooms;
 mod verification;
 
-pub use client::{BridgeClient, ClientConfig, DeviceTrust, IdentityReset, Message, Session};
+pub use client::{
+    BridgeClient, ClientConfig, DeviceTrust, IdentityReset, Message, Session, SyncState,
+};
 pub use error::{BridgeError, Result};
 pub use history::SignedToDevice;
 pub use matrix_sdk;
+pub use rooms::{LastMessage, RoomMember, RoomSummary, RoomsRequest, RoomsUpdate, StateContent};
 pub use verification::{IncomingVerification, QrFlow, VerificationFlow};

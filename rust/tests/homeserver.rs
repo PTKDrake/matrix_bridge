@@ -1,6 +1,6 @@
 mod support;
 
-use matrix_bridge::{BridgeError, DeviceTrust, Message, matrix_sdk::ruma::EventId};
+use matrix_bridge::{BridgeClient, BridgeError, DeviceTrust, Message, matrix_sdk::ruma::EventId};
 use serde_json::json;
 use support::{Homeserver, JWT_LOGIN, encrypted_room, eventually, invite, read, reads, token};
 
@@ -147,6 +147,17 @@ async fn a_device_nobody_verified_neither_reads_nor_sends_until_it_gets_the_reco
     reads(&third, &room, &before, "trước khi có máy mới").await;
 }
 
+/// A device ignores the verification request of one it has not heard of.
+async fn knows(device: &BridgeClient, other: &str) {
+    eventually("the verified device knows the new one", || async {
+        let user = device.sdk().user_id().unwrap();
+        let encryption = device.sdk().encryption();
+        let known = encryption.get_device(user, other.into()).await;
+        known.unwrap().is_some()
+    })
+    .await;
+}
+
 /// `new_shows`: the new device shows the code and the verified one scans it, or the other way round.
 async fn verify_with_qr(new_shows: bool) {
     let server = Homeserver::start().await;
@@ -161,6 +172,7 @@ async fn verify_with_qr(new_shows: bool) {
     reads(&an, &room, &before, "lịch sử").await;
 
     let new = server.device("an", "AN2").await;
+    knows(&an, "AN2").await;
     let mut incoming = an.incoming_verifications();
     let new_flow = new.request_verification().await.unwrap();
     let request = tokio::time::timeout(std::time::Duration::from_secs(20), incoming.recv())
@@ -202,6 +214,34 @@ async fn verify_with_qr(new_shows: bool) {
     reads(&new, &room, &before, "lịch sử").await;
     let sent = new.send_text(&room, "từ máy mới").await.unwrap();
     reads(&binh, &room, &sent, "từ máy mới").await;
+}
+
+/// As when the first request never arrived: the second must stand, not end with the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_asks_for_verification_again() {
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    old.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+    knows(&old, "AN2").await;
+    let mut incoming = old.incoming_verifications();
+
+    let first = new.request_verification().await.unwrap();
+    let second = new.request_verification().await.unwrap();
+    assert!(matches!(
+        first.ready().await,
+        Err(BridgeError::VerificationCancelled(_))
+    ));
+    tokio::select! {
+        ready = second.ready() => assert!(ready.is_ok()),
+        // The first one may come before the news that it ended.
+        () = async {
+            while let Ok(request) = incoming.recv().await {
+                let _ = request.accept().await;
+            }
+        } => panic!("the device stopped"),
+        () = tokio::time::sleep(std::time::Duration::from_secs(20)) => panic!("nobody answered"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
