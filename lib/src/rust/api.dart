@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -30,8 +30,18 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Joins a room the user was invited to, with the history shared with the invitation.
   Future<void> join({required String roomId});
 
+  /// Brings about `count` older messages into the timeline of a room. Tells whether there are more.
+  Future<bool> loadOlder({required String roomId, required int count});
+
   /// Marks a room as read up to its last event. With `private`, the others are not told.
   Future<void> markRead({required String roomId, required bool private});
+
+  /// Marks a room as read up to one event. With `private`, the others are not told.
+  Future<void> markReadTo({
+    required String roomId,
+    required String eventId,
+    required bool private,
+  });
 
   Future<void> markUnread({required String roomId});
 
@@ -98,6 +108,10 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// A picture that is not encrypted, as the avatar of a room is, cropped to a square of `size` pixels by the
   /// homeserver. The store keeps it.
   Future<Uint8List> thumbnail({required String url, required int size});
+
+  /// The messages of a room, starting with those in the store, until Dart stops listening. A room has one timeline:
+  /// a new one ends the one before. The stream ends at once for a room the device does not know.
+  Stream<MatrixTimelineUpdate> timeline({required String roomId});
 
   Future<MatrixTrust> trust();
 }
@@ -257,6 +271,48 @@ enum MatrixMessageState {
 
   /// A device its owner did not sign sent it.
   untrustedDevice,
+}
+
+class MatrixReaction {
+  final String eventId;
+  final String sender;
+  final String key;
+
+  const MatrixReaction({
+    required this.eventId,
+    required this.sender,
+    required this.key,
+  });
+
+  @override
+  int get hashCode => eventId.hashCode ^ sender.hashCode ^ key.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixReaction &&
+          runtimeType == other.runtimeType &&
+          eventId == other.eventId &&
+          sender == other.sender &&
+          key == other.key;
+}
+
+class MatrixReader {
+  final String userId;
+  final PlatformInt64? at;
+
+  const MatrixReader({required this.userId, this.at});
+
+  @override
+  int get hashCode => userId.hashCode ^ at.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixReader &&
+          runtimeType == other.runtimeType &&
+          userId == other.userId &&
+          at == other.at;
 }
 
 class MatrixRoomMember {
@@ -481,6 +537,115 @@ enum MatrixSyncState {
 
   /// The last sync failed; it is tried again.
   offline,
+}
+
+class MatrixTakenBack {
+  final String by;
+  final PlatformInt64 at;
+
+  const MatrixTakenBack({required this.by, required this.at});
+
+  @override
+  int get hashCode => by.hashCode ^ at.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixTakenBack &&
+          runtimeType == other.runtimeType &&
+          by == other.by &&
+          at == other.at;
+}
+
+/// An event of the room, oldest first. Edits and reactions are part of what they are about, not items.
+class MatrixTimelineItem {
+  final String eventId;
+  final String sender;
+  final PlatformInt64 sentAt;
+
+  /// The event with its last edit applied; none when it was taken back.
+  final MatrixMessage? message;
+
+  /// False for state events, which never are, and for a message sent in clear: the homeserver could have written it.
+  final bool isEncrypted;
+  final bool isEdited;
+  final MatrixTakenBack? takenBack;
+
+  /// In the order they came.
+  final List<MatrixReaction> reactions;
+
+  /// Who read up to this item and no further, the user too. Someone who read less than what is loaded is on no item.
+  final List<MatrixReader> readers;
+
+  const MatrixTimelineItem({
+    required this.eventId,
+    required this.sender,
+    required this.sentAt,
+    this.message,
+    required this.isEncrypted,
+    required this.isEdited,
+    this.takenBack,
+    required this.reactions,
+    required this.readers,
+  });
+
+  @override
+  int get hashCode =>
+      eventId.hashCode ^
+      sender.hashCode ^
+      sentAt.hashCode ^
+      message.hashCode ^
+      isEncrypted.hashCode ^
+      isEdited.hashCode ^
+      takenBack.hashCode ^
+      reactions.hashCode ^
+      readers.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixTimelineItem &&
+          runtimeType == other.runtimeType &&
+          eventId == other.eventId &&
+          sender == other.sender &&
+          sentAt == other.sentAt &&
+          message == other.message &&
+          isEncrypted == other.isEncrypted &&
+          isEdited == other.isEdited &&
+          takenBack == other.takenBack &&
+          reactions == other.reactions &&
+          readers == other.readers;
+}
+
+/// Replaces `removed` items from `index` on with `items`. The first update has everything the device holds.
+class MatrixTimelineUpdate {
+  final int index;
+  final int removed;
+  final List<MatrixTimelineItem> items;
+
+  /// Who else is typing now.
+  final List<String> typing;
+
+  const MatrixTimelineUpdate({
+    required this.index,
+    required this.removed,
+    required this.items,
+    required this.typing,
+  });
+
+  @override
+  int get hashCode =>
+      index.hashCode ^ removed.hashCode ^ items.hashCode ^ typing.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixTimelineUpdate &&
+          runtimeType == other.runtimeType &&
+          index == other.index &&
+          removed == other.removed &&
+          items == other.items &&
+          typing == other.typing;
 }
 
 /// A to-device message that arrived encrypted from a device its owner signed.

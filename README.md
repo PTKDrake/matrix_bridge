@@ -2,9 +2,9 @@
 
 Encrypted Matrix chat for Flutter (Android and iOS) over [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk), through [flutter_rust_bridge](https://github.com/fzyzcjy/flutter_rust_bridge).
 
-It covers what an app beside a matrix-js-sdk web client needs: continuing a session its backend made, an encrypted store, the chat identity, recovery keys, QR verification in both directions, resetting the identity, the list of rooms with their last message and unread count, sending text, the history shared on invite, and decrypting the message a push announces. For history an app shares its own way, it gives to-device messages from signed devices, room state, invite rights and key import, and leaves the rules to the app. It knows nothing about the app around it.
+It covers what an app beside a matrix-js-sdk web client needs: continuing a session its backend made, an encrypted store, the chat identity, recovery keys, QR verification in both directions, resetting the identity, the list of rooms with their last message and unread count, the timeline of a room, sending text, the history shared on invite, and decrypting the message a push announces. For history an app shares its own way, it gives to-device messages from signed devices, room state, invite rights and key import, and leaves the rules to the app. It knows nothing about the app around it.
 
-Status: a first version, not used in production. Timelines and media are not covered yet; Rust code can reach the SDK with `BridgeClient::sdk`.
+Status: a first version, not used in production. Media is not covered yet; Rust code can reach the SDK with `BridgeClient::sdk`.
 
 ## Layout
 
@@ -45,6 +45,8 @@ CI (`.github/workflows/ci.yml`) runs these, then builds the Android example in r
 
 - **Trust of senders.** The SDK is asked to decrypt everything, and `message` refuses what an unsigned device sent. Code that reads events through `sdk()` must check this itself. The stricter SDK setting loses the history shared with an invitation when the inviter was not met before.
 - **The list of rooms.** `rooms` tells every room once, then what changed. A last message has its edits applied, is empty when it was taken back, and obeys the rule above. Rules of the app stay in the app: it asks for its own state events and account data by type and gets them as JSON. The device syncs every member of a room, as names need them, not only those who spoke.
+- **The timeline of a room.** `timeline` tells everything the device holds once, then only the run of items that changed; `load_older` adds older ones. Edits, reactions and taking back are applied to the message they are about, and an edit counts only when its author wrote the message. A message whose key comes later is told again. State events are items too, and which ones to show is up to the app, as are event types it does not know. `is_encrypted` is false for a message sent in clear, which the homeserver could have written. A room nobody has read is loaded back by the SDK itself, to count what is unread.
+- **Cancelling a stream.** The future of `cancel()` completes only when the stream has something to tell, as in a quiet room never. Do not wait for it.
 - **Changing the identity.** It runs with no sync beside it: a sync already under way can make the SDK drop the new private keys. A recovery key is returned only after it has been shown to open the identity.
 
 - **HTTPS on Android.** Certificates are checked by Android's own trust store. `initMatrixBridge()` has the plugin load the library and set this up; until then nothing native is loaded, so an app can bundle the library with chat turned off. The trust store's Kotlin part comes from the Maven repository of `rustls-platform-verifier` on GitHub, so the first Android build needs to reach it.

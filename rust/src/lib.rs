@@ -13,6 +13,7 @@ mod error;
 mod frb_generated;
 mod history;
 mod rooms;
+mod timeline;
 mod verification;
 
 pub use client::{
@@ -22,4 +23,5 @@ pub use error::{BridgeError, Result};
 pub use history::SignedToDevice;
 pub use matrix_sdk;
 pub use rooms::{LastMessage, RoomMember, RoomSummary, RoomsRequest, RoomsUpdate, StateContent};
+pub use timeline::{Reaction, Reader, TakenBack, TimelineItem, TimelineUpdate};
 pub use verification::{IncomingVerification, QrFlow, VerificationFlow};
