@@ -3,6 +3,9 @@
 //! It owns the Matrix session, the encrypted store and the identity of the device. It knows nothing about the
 //! app around it: where credentials come from, what a device is called and what the screens say are the app's.
 
+// The futures of the SDK are nested deeper than the compiler follows by default.
+#![recursion_limit = "256"]
+
 #[cfg(target_os = "android")]
 mod android;
 pub mod api;
@@ -13,6 +16,7 @@ mod error;
 mod frb_generated;
 mod history;
 mod rooms;
+mod sending;
 mod timeline;
 mod verification;
 
@@ -23,5 +27,6 @@ pub use error::{BridgeError, Result};
 pub use history::SignedToDevice;
 pub use matrix_sdk;
 pub use rooms::{LastMessage, RoomMember, RoomSummary, RoomsRequest, RoomsUpdate, StateContent};
+pub use sending::{PendingMessage, PendingState};
 pub use timeline::{Reaction, Reader, TakenBack, TimelineItem, TimelineUpdate};
 pub use verification::{IncomingVerification, QrFlow, VerificationFlow};

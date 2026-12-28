@@ -191,6 +191,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<MatrixPendingMessage> dco_decode_list_matrix_pending_message(
+    dynamic raw,
+  );
+
+  @protected
   List<MatrixReaction> dco_decode_list_matrix_reaction(dynamic raw);
 
   @protected
@@ -231,6 +236,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixMessageState dco_decode_matrix_message_state(dynamic raw);
+
+  @protected
+  MatrixPendingMessage dco_decode_matrix_pending_message(dynamic raw);
+
+  @protected
+  MatrixPendingState dco_decode_matrix_pending_state(dynamic raw);
 
   @protected
   MatrixReaction dco_decode_matrix_reaction(dynamic raw);
@@ -469,6 +480,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<MatrixPendingMessage> sse_decode_list_matrix_pending_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MatrixReaction> sse_decode_list_matrix_reaction(
     SseDeserializer deserializer,
   );
@@ -525,6 +541,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixMessageState sse_decode_matrix_message_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixPendingMessage sse_decode_matrix_pending_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixPendingState sse_decode_matrix_pending_state(
     SseDeserializer deserializer,
   );
 
@@ -814,6 +840,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_matrix_pending_message(
+    List<MatrixPendingMessage> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_matrix_reaction(
     List<MatrixReaction> self,
     SseSerializer serializer,
@@ -888,6 +920,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_matrix_message_state(
     MatrixMessageState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_pending_message(
+    MatrixPendingMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_pending_state(
+    MatrixPendingState self,
     SseSerializer serializer,
   );
 

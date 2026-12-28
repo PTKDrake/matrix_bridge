@@ -26,6 +26,7 @@ use crate::{
     client::shown,
     error::{Result, sdk},
     rooms::{cached, event_type, is_membership, relation},
+    sending::{Outbox, PendingMessage},
 };
 
 /// One sync brings many changes; they are told together.
@@ -43,6 +44,8 @@ pub struct TimelineUpdate {
     pub index: usize,
     pub removed: usize,
     pub items: Vec<TimelineItem>,
+    /// All that this device has yet to send, the oldest first. They come after the items.
+    pub pending: Vec<PendingMessage>,
     /// Who else is typing now.
     pub typing: Vec<String>,
     /// The device was away for so many messages that the items before them are gone from the timeline. `load_older`
@@ -54,6 +57,8 @@ pub struct TimelineUpdate {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineItem {
     pub event_id: String,
+    /// The one it had as a pending message of this timeline.
+    pub transaction_id: Option<String>,
     pub sender: String,
     /// In milliseconds, as every time here.
     pub sent_at: u64,
@@ -175,22 +180,33 @@ async fn follow(room: Room, updates: mpsc::Sender<TimelineUpdate>) -> Result<()>
     let mut synced = room.subscribe_to_updates();
     let (_typing_handler, mut typing) = room.subscribe_to_typing_notifications();
 
+    let mut outbox = Outbox::open(room.clone()).await?;
+
     let mut told: Vec<TimelineItem> = Vec::new();
+    let mut told_pending: Vec<PendingMessage> = Vec::new();
     let mut told_typing = Vec::new();
     let mut now_typing: Vec<String> = Vec::new();
     let mut is_first = true;
     loop {
         // When the store fails, the app keeps what it was told until the next change.
-        let now = current(&client, &room, &cache, told.first()).await;
-        let (items, was_cut) = now.unwrap_or_else(|_| (told.clone(), false));
+        let now = current(&client, &room, &cache, told.first(), &mut outbox).await;
+        let (items, pending, was_cut) =
+            now.unwrap_or_else(|_| (told.clone(), told_pending.clone(), false));
         let mut update = splice(&told, &items);
         update.was_cut = was_cut;
-        if is_first || update.removed > 0 || !update.items.is_empty() || now_typing != told_typing {
+        if is_first
+            || update.removed > 0
+            || !update.items.is_empty()
+            || pending != told_pending
+            || now_typing != told_typing
+        {
             update.typing.clone_from(&now_typing);
+            update.pending.clone_from(&pending);
             if updates.send(update).await.is_err() {
                 return Ok(());
             }
             told = items;
+            told_pending = pending;
             told_typing.clone_from(&now_typing);
             is_first = false;
         }
@@ -199,6 +215,7 @@ async fn follow(room: Room, updates: mpsc::Sender<TimelineUpdate>) -> Result<()>
             () = updates.closed() => return Ok(()),
             update = events.recv() => if is_closed(&update) { return Ok(()) },
             update = synced.recv() => if is_closed(&update) { return Ok(()) },
+            is_open = outbox.changed() => if !is_open { return Ok(()) },
             update = typing.recv() => match update {
                 Ok(users) => now_typing = users.iter().map(ToString::to_string).collect(),
                 Err(RecvError::Lagged(_)) => {}
@@ -221,13 +238,14 @@ async fn follow(room: Room, updates: mpsc::Sender<TimelineUpdate>) -> Result<()>
     }
 }
 
-/// The items now, and whether `oldest`, the first of those before, could not be kept.
+/// The items and what is pending now, and whether `oldest`, the first of the items before, could not be kept.
 async fn current(
     client: &Client,
     room: &Room,
     cache: &RoomEventCache,
     oldest: Option<&TimelineItem>,
-) -> Result<(Vec<TimelineItem>, bool)> {
+    outbox: &mut Outbox,
+) -> Result<(Vec<TimelineItem>, Vec<PendingMessage>, bool)> {
     let mut events = cache.events().await.map_err(sdk)?;
     let mut was_cut = false;
     if let Some(oldest) = oldest
@@ -238,7 +256,12 @@ async fn current(
         events = cache.events().await.map_err(sdk)?;
         was_cut = !has(&events, &oldest.event_id);
     }
-    Ok((read(client, room, events).await?, was_cut))
+    let pending = outbox.beside(&events).await?;
+    let mut items = read(client, room, events).await?;
+    for item in &mut items {
+        item.transaction_id = outbox.transaction_id(&item.event_id);
+    }
+    Ok((items, pending, was_cut))
 }
 
 fn is_closed<T>(update: &std::result::Result<T, RecvError>) -> bool {
@@ -258,6 +281,7 @@ fn splice(before: &[TimelineItem], after: &[TimelineItem]) -> TimelineUpdate {
         index,
         removed: before.len() - index - same_end,
         items: after[index..after.len() - same_end].to_vec(),
+        pending: Vec::new(),
         typing: Vec::new(),
         was_cut: false,
     }
@@ -398,6 +422,7 @@ fn item(event: &TimelineEvent, event_id: &EventId, sender: String, sent_at: u64)
         taken_back.is_none() || matches!(&message, Message::Content(event) if is_state(event));
     TimelineItem {
         event_id: event_id.to_string(),
+        transaction_id: None,
         sender,
         sent_at,
         message: is_kept.then_some(message),
@@ -473,6 +498,7 @@ mod tests {
         ids.chars()
             .map(|id| TimelineItem {
                 event_id: id.to_string(),
+                transaction_id: None,
                 sender: String::new(),
                 sent_at: 0,
                 message: None,
@@ -500,6 +526,7 @@ mod tests {
                 index,
                 removed,
                 items: items(new),
+                pending: Vec::new(),
                 typing: Vec::new(),
                 was_cut: false,
             };

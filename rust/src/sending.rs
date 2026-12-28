@@ -1,0 +1,385 @@
+//! Messages on their way: they wait in the store for the network, in order, also while the app is closed.
+
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+use matrix_sdk::{
+    Client, ComposerDraft, ComposerDraftType, Room, RoomState,
+    attachment::AttachmentConfig,
+    deserialized_responses::TimelineEvent,
+    ruma::{
+        OwnedTransactionId, RoomId,
+        api::client::typing::create_typing_event::v3 as typing,
+        events::{AnyMessageLikeEventContent, MessageLikeEventType},
+        serde::Raw,
+    },
+    send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendHandle},
+};
+use matrix_sdk_base::store::QueuedRequestKind;
+use serde_json::{Value, json};
+use tokio::sync::{
+    broadcast::{Receiver, error::RecvError, error::TryRecvError},
+    watch,
+};
+
+use crate::{
+    BridgeClient, SyncState,
+    error::{BridgeError, Result, sdk},
+};
+
+/// How long a room waits after the homeserver could not be reached, once the device is online.
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+/// How long the homeserver shows a user as typing.
+const TYPING_TIME: Duration = Duration::from_secs(30);
+
+/// A message of this device that the room does not have yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingMessage {
+    pub transaction_id: String,
+    /// When the user sent it, in milliseconds.
+    pub created_at: u64,
+    /// Its `type` and `content`.
+    pub event: Value,
+    pub state: PendingState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingState {
+    Sending,
+    /// For the network, or for a message before it that failed.
+    Waiting,
+    /// The homeserver refused it, or it could not be encrypted: `retry` or `cancel` it. Those after it wait.
+    Failed,
+}
+
+impl BridgeClient {
+    /// Queues a message; never in clear, and never from a device that is not verified. It needs no network: what the
+    /// store knows decides. Returns its transaction ID.
+    ///
+    /// Refuses `m.reaction`, which the SDK sends in clear, as every Matrix client does.
+    pub async fn send(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+        content: &Value,
+    ) -> Result<String> {
+        if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
+            return Err(BridgeError::NeverEncrypted);
+        }
+        let room = self.writable_room(room_id).await?;
+        let content = Raw::new(content)
+            .map_err(sdk)?
+            .cast_unchecked::<AnyMessageLikeEventContent>();
+        let handle = room
+            .send_queue()
+            .send_raw(content, event_type.to_owned())
+            .await
+            .map_err(sdk)?;
+        Ok(handle.transaction_id().to_string())
+    }
+
+    /// Queues a file as `send` does a message. The store keeps it until it is uploaded.
+    pub async fn send_file(
+        &self,
+        room_id: &RoomId,
+        name: &str,
+        mime_type: &str,
+        data: Vec<u8>,
+    ) -> Result<String> {
+        let room = self.writable_room(room_id).await?;
+        let mime_type = mime_type.parse().map_err(sdk)?;
+        let queue = room.send_queue();
+        // Boxed, as its type is too deep for the compiler.
+        let handle =
+            Box::pin(queue.send_attachment(name, mime_type, data, AttachmentConfig::new()))
+                .await
+                .map_err(sdk)?;
+        Ok(handle.transaction_id().to_string())
+    }
+
+    /// Tries a message that failed again. One that is no longer pending is left alone.
+    pub async fn retry(&self, room_id: &RoomId, transaction_id: &str) -> Result<()> {
+        let room = self.room(room_id)?;
+        if let Some(handle) = handle(&room, transaction_id).await? {
+            handle.unwedge().await.map_err(sdk)?;
+            room.send_queue().set_enabled(true);
+        }
+        Ok(())
+    }
+
+    /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
+    pub async fn cancel(&self, room_id: &RoomId, transaction_id: &str) -> Result<bool> {
+        let room = self.room(room_id)?;
+        match handle(&room, transaction_id).await? {
+            Some(handle) => handle.abort().await.map_err(sdk),
+            None => Ok(false),
+        }
+    }
+
+    /// Tells the others that the user types, for 30 seconds: say it again before then while they do.
+    pub async fn typing(&self, room_id: &RoomId, is_typing: bool) -> Result<()> {
+        let room = self.room(room_id)?;
+        let state = if is_typing {
+            typing::Typing::Yes(typing::TypingInfo::new(TYPING_TIME))
+        } else {
+            typing::Typing::No
+        };
+        let request =
+            typing::Request::new(room.own_user_id().to_owned(), room_id.to_owned(), state);
+        self.client.send(request).await.map_err(sdk)?;
+        Ok(())
+    }
+
+    /// What the user was writing in a room, from the encrypted store.
+    pub async fn draft(&self, room_id: &RoomId) -> Result<String> {
+        let draft = self
+            .room(room_id)?
+            .load_composer_draft(None)
+            .await
+            .map_err(sdk)?;
+        Ok(draft.map(|draft| draft.plain_text).unwrap_or_default())
+    }
+
+    /// Keeps what the user is writing in a room; an empty text removes it.
+    pub async fn save_draft(&self, room_id: &RoomId, text: String) -> Result<()> {
+        let room = self.room(room_id)?;
+        if text.is_empty() {
+            return room.clear_composer_draft(None).await.map_err(sdk);
+        }
+        let draft = ComposerDraft {
+            plain_text: text,
+            html_text: None,
+            draft_type: ComposerDraftType::NewMessage,
+            attachments: Vec::new(),
+        };
+        room.save_composer_draft(draft, None).await.map_err(sdk)
+    }
+
+    /// Removes what the user was writing in every room.
+    pub async fn clear_drafts(&self) -> Result<()> {
+        for room in self.client.rooms() {
+            room.clear_composer_draft(None).await.map_err(sdk)?;
+        }
+        Ok(())
+    }
+
+    async fn writable_room(&self, room_id: &RoomId) -> Result<Room> {
+        self.require_known_verified().await?;
+        let room = self.room(room_id)?;
+        if room.state() != RoomState::Joined {
+            return Err(BridgeError::NotJoined);
+        }
+        // A sync brings all state of a room, so one whose encryption is still unknown has none, or was not synced yet.
+        if !room.encryption_state().is_encrypted() {
+            return Err(BridgeError::RoomNotEncrypted);
+        }
+        Ok(room)
+    }
+}
+
+async fn handle(room: &Room, transaction_id: &str) -> Result<Option<SendHandle>> {
+    let (echoes, _) = room.send_queue().subscribe().await.map_err(sdk)?;
+    Ok(echoes
+        .into_iter()
+        .filter(|echo| echo.transaction_id == transaction_id)
+        .find_map(|echo| match echo.content {
+            LocalEchoContent::Event { send_handle, .. } => Some(send_handle),
+            _ => None,
+        }))
+}
+
+/// Sends what waits in the store. The SDK stops the queue of a room when the network fails; this starts it again.
+pub(crate) async fn keep_sending(client: Client, mut sync_state: watch::Receiver<SyncState>) {
+    let queue = client.send_queue();
+    let mut errors = queue.subscribe_errors();
+    queue.respawn_tasks_for_rooms_with_unsent_requests().await;
+    loop {
+        match errors.recv().await {
+            Ok(error) if !error.is_recoverable => continue,
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
+        tokio::time::sleep(RETRY_DELAY).await;
+        if sync_state
+            .wait_for(|state| *state == SyncState::Online)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        queue.set_enabled(true).await;
+    }
+}
+
+/// The pending messages of a room, for its timeline. The queue drops a message a moment before the room has it: here it
+/// stays until then, so it is always in one of the two.
+pub(crate) struct Outbox {
+    room: Room,
+    updates: Receiver<RoomSendQueueUpdate>,
+    pending: Vec<PendingMessage>,
+    /// The transaction IDs of the events it sent.
+    sent: HashMap<String, String>,
+    cancelled: HashSet<String>,
+}
+
+impl Outbox {
+    pub(crate) async fn open(room: Room) -> Result<Self> {
+        let (_, updates) = room.send_queue().subscribe().await.map_err(sdk)?;
+        Ok(Self {
+            room,
+            updates,
+            pending: Vec::new(),
+            sent: HashMap::new(),
+            cancelled: HashSet::new(),
+        })
+    }
+
+    /// Waits until something may have changed. False when the client is closing.
+    pub(crate) async fn changed(&mut self) -> bool {
+        let update = self.updates.recv().await;
+        self.note(update)
+    }
+
+    fn note(&mut self, update: std::result::Result<RoomSendQueueUpdate, RecvError>) -> bool {
+        match update {
+            Ok(RoomSendQueueUpdate::SentEvent {
+                transaction_id,
+                event_id,
+            }) => {
+                self.sent
+                    .insert(event_id.to_string(), transaction_id.to_string());
+            }
+            Ok(RoomSendQueueUpdate::CancelledLocalEvent { transaction_id }) => {
+                self.cancelled.insert(transaction_id.to_string());
+            }
+            Ok(_) => {}
+            // What became of them was missed; the queue tells which are left.
+            Err(RecvError::Lagged(_)) => self.pending.clear(),
+            Err(RecvError::Closed) => return false,
+        }
+        true
+    }
+
+    /// Notes the updates that are there already. Tells whether there were any.
+    fn note_waiting(&mut self) -> bool {
+        let mut any = false;
+        loop {
+            match self.updates.try_recv() {
+                Ok(update) => self.note(Ok(update)),
+                Err(TryRecvError::Lagged(missed)) => self.note(Err(RecvError::Lagged(missed))),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => return any,
+            };
+            any = true;
+        }
+    }
+
+    /// What is pending beside `events`, which must have been read before this is called.
+    pub(crate) async fn beside(&mut self, events: &[TimelineEvent]) -> Result<Vec<PendingMessage>> {
+        let queue = self.room.send_queue();
+        // What the queue tells while it is read may be missing from what was read, so it is read again then.
+        let echoes = loop {
+            let (mut echoes, _) = queue.subscribe().await.map_err(sdk)?;
+            let order = self.queue_order().await?;
+            // One that is not there was just uploaded or sent, so it comes first.
+            echoes.sort_by_key(|echo| order.get(&echo.transaction_id));
+            if !self.note_waiting() {
+                break echoes;
+            }
+        };
+        let mut queued = pending(echoes, queue.is_enabled());
+        let mut before: HashMap<_, _> = self
+            .pending
+            .iter()
+            .map(|message| (message.transaction_id.as_str(), message))
+            .collect();
+        for message in &mut queued {
+            // The SDK gives a file a new time once it is uploaded.
+            if let Some(known) = before.remove(message.transaction_id.as_str()) {
+                message.created_at = known.created_at;
+            }
+        }
+        // What the queue dropped was sent before what it still has.
+        let mut all: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|message| before.contains_key(message.transaction_id.as_str()))
+            .cloned()
+            .collect();
+        all.extend(queued);
+        all.retain(|message| !self.cancelled.contains(&message.transaction_id));
+        if !all.is_empty() {
+            // An event may come before the queue tells that it was sent.
+            self.sent.extend(events.iter().filter_map(sent_as));
+            let arrived: HashSet<_> = events
+                .iter()
+                .filter_map(|event| self.sent.get(event.event_id()?.as_str()))
+                .collect();
+            all.retain(|message| !arrived.contains(&message.transaction_id));
+        }
+        self.cancelled.clear();
+        self.pending.clone_from(&all);
+        Ok(all)
+    }
+
+    /// The place of each message in the queue. The SDK lists the files that are not uploaded yet after everything else.
+    async fn queue_order(&self) -> Result<HashMap<OwnedTransactionId, usize>> {
+        let client = self.room.client();
+        let requests = client
+            .state_store()
+            .load_send_queue_requests(self.room.room_id())
+            .await
+            .map_err(sdk)?;
+        let ids = requests.into_iter().map(|request| match request.kind {
+            QueuedRequestKind::MediaUpload { related_to, .. } => related_to,
+            _ => request.transaction_id,
+        });
+        Ok(ids.enumerate().map(|(place, id)| (id, place)).collect())
+    }
+
+    /// What an event was as a pending message, for one that was since the timeline opened.
+    pub(crate) fn transaction_id(&self, event_id: &str) -> Option<String> {
+        self.sent.get(event_id).cloned()
+    }
+}
+
+/// The ID of an event and its transaction ID, when this device sent it.
+fn sent_as(event: &TimelineEvent) -> Option<(String, String)> {
+    let unsigned: Value = event.raw().get_field("unsigned").ok()??;
+    let transaction_id = unsigned.get("transaction_id")?.as_str()?;
+    Some((event.event_id()?.to_string(), transaction_id.to_owned()))
+}
+
+fn pending(echoes: Vec<LocalEcho>, is_enabled: bool) -> Vec<PendingMessage> {
+    let mut is_blocked = !is_enabled;
+    echoes
+        .into_iter()
+        .filter_map(|echo| {
+            let LocalEchoContent::Event {
+                serialized_event,
+                send_handle,
+                send_error,
+            } = echo.content
+            else {
+                return None;
+            };
+            let (content, event_type) = serialized_event.into_raw();
+            let content: Value = content.deserialize_as_unchecked().ok()?;
+            let state = if send_error.is_some() {
+                is_blocked = true;
+                PendingState::Failed
+            } else if is_blocked {
+                PendingState::Waiting
+            } else {
+                PendingState::Sending
+            };
+            Some(PendingMessage {
+                transaction_id: echo.transaction_id.to_string(),
+                created_at: send_handle.created_at.get().into(),
+                event: json!({ "type": event_type, "content": content }),
+                state,
+            })
+        })
+        .collect()
+}
