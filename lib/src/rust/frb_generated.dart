@@ -286,6 +286,7 @@ abstract class RustLibApi extends BaseApi {
     required String name,
     required String mimeType,
     required List<int> data,
+    String? replyTo,
   });
 
   Future<String> crateApiMatrixDeviceSendText({
@@ -1950,6 +1951,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String name,
     required String mimeType,
     required List<int> data,
+    String? replyTo,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1963,6 +1965,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(name, serializer);
           sse_encode_String(mimeType, serializer);
           sse_encode_list_prim_u_8_loose(data, serializer);
+          sse_encode_opt_String(replyTo, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1975,7 +1978,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_matrix_exception,
         ),
         constMeta: kCrateApiMatrixDeviceSendFileConstMeta,
-        argValues: [that, roomId, name, mimeType, data],
+        argValues: [that, roomId, name, mimeType, data, replyTo],
         apiImpl: this,
       ),
     );
@@ -1984,7 +1987,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiMatrixDeviceSendFileConstMeta =>
       const TaskConstMeta(
         debugName: "MatrixDevice_send_file",
-        argNames: ["that", "roomId", "name", "mimeType", "data"],
+        argNames: ["that", "roomId", "name", "mimeType", "data", "replyTo"],
       );
 
   @override
@@ -5725,18 +5728,20 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
     content: content,
   );
 
-  /// Queues a file as `send` does a message.
+  /// Queues a file as `send` does a message. With `reply_to`, the ID of a message, it answers that one.
   Future<String> sendFile({
     required String roomId,
     required String name,
     required String mimeType,
     required List<int> data,
+    String? replyTo,
   }) => RustLib.instance.api.crateApiMatrixDeviceSendFile(
     that: this,
     roomId: roomId,
     name: name,
     mimeType: mimeType,
     data: data,
+    replyTo: replyTo,
   );
 
   /// Returns the event ID.

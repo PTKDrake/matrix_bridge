@@ -255,7 +255,7 @@ async fn verify_with_qr(new_shows: bool) {
     server.stop();
     let content = json!({ "msgtype": "m.text", "body": "khi mất mạng" });
     new.send(&room, "m.room.message", &content).await.unwrap();
-    new.send_file(&room, "a.txt", "text/plain", vec![1])
+    new.send_file(&room, "a.txt", "text/plain", vec![1], None)
         .await
         .unwrap();
     server.start_again().await;

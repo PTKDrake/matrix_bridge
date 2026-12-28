@@ -177,12 +177,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String content,
   });
 
-  /// Queues a file as `send` does a message.
+  /// Queues a file as `send` does a message. With `reply_to`, the ID of a message, it answers that one.
   Future<String> sendFile({
     required String roomId,
     required String name,
     required String mimeType,
     required List<int> data,
+    String? replyTo,
   });
 
   /// Returns the event ID.

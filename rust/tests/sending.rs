@@ -241,6 +241,7 @@ async fn a_refused_message_holds_those_after_it_until_it_is_dropped() {
             "lớn.bin",
             "application/octet-stream",
             vec![0; 30 << 20],
+            None,
         )
         .await
         .unwrap();
@@ -290,7 +291,7 @@ async fn nothing_is_queued_from_an_unverified_device_or_in_clear() {
         Err(BridgeError::RoomNotEncrypted)
     ));
     assert!(matches!(
-        an.send_file(clear.room_id(), "a.txt", "text/plain", vec![1])
+        an.send_file(clear.room_id(), "a.txt", "text/plain", vec![1], None)
             .await,
         Err(BridgeError::RoomNotEncrypted)
     ));
@@ -317,7 +318,7 @@ async fn nothing_is_queued_while_the_identity_is_unfinished() {
         ));
         assert!(matches!(
             first
-                .send_file(&room_id, "a.txt", "text/plain", vec![1])
+                .send_file(&room_id, "a.txt", "text/plain", vec![1], None)
                 .await,
             Err(BridgeError::NotVerified)
         ));
@@ -379,7 +380,7 @@ async fn queues_after_a_restart(has_note: bool) {
     let content = json!({ "msgtype": "m.text", "body": "treo" });
     let queued = async {
         an.send(&room_id, "m.room.message", &content).await.unwrap();
-        an.send_file(&room_id, "a.txt", "text/plain", vec![1])
+        an.send_file(&room_id, "a.txt", "text/plain", vec![1], None)
             .await
             .unwrap();
     };
@@ -404,7 +405,7 @@ async fn files_and_texts_keep_their_order() {
     let messages = async || {
         for body in bodies {
             if body.ends_with(".txt") {
-                an.send_file(&room_id, body, "text/plain", b"xin".to_vec())
+                an.send_file(&room_id, body, "text/plain", b"xin".to_vec(), None)
                     .await
                     .unwrap();
             } else {
@@ -456,7 +457,7 @@ async fn a_file_arrives_encrypted_and_typing_is_told() {
     an.typing(&room_id, false).await.unwrap();
     becomes("An stopped", &shown, |shown| shown.typing.is_empty()).await;
 
-    an.send_file(&room_id, "message.txt", "text/plain", b"xin".to_vec())
+    an.send_file(&room_id, "message.txt", "text/plain", b"xin".to_vec(), None)
         .await
         .unwrap();
     becomes("the file arrives", &shown, |shown| {
@@ -467,6 +468,44 @@ async fn a_file_arrives_encrypted_and_typing_is_told() {
                         && event["content"]["body"] == "message.txt"
                         && event["content"]["info"]["mimetype"] == "text/plain"
                         && event["content"]["file"]["url"].as_str().is_some_and(|url| url.starts_with("mxc://bridge.test/")))
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_answers_a_message_also_without_network() {
+    let mut server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&an, &room_id);
+    let question = binh.send_text(&room_id, "Gửi báo cáo nhé").await.unwrap();
+    becomes("the question", &shown, |shown| {
+        shown.arrived() == ["Gửi báo cáo nhé"]
+    })
+    .await;
+    let question = matrix_bridge::matrix_sdk::ruma::EventId::parse(&question).unwrap();
+    server.stop();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        an.send_file(
+            &room_id,
+            "a.txt",
+            "text/plain",
+            b"xin".to_vec(),
+            Some(question.clone()),
+        ),
+    )
+    .await
+    .expect("it does not wait for the network")
+    .unwrap();
+    server.start_again().await;
+    becomes("the answer", &timeline(&binh, &room_id), |shown| {
+        shown.items.iter().any(|item| {
+            matches!(&item.message, Some(Message::Content(event))
+                if event["content"]["body"] == "a.txt"
+                    && event["content"]["m.relates_to"]["m.in_reply_to"]["event_id"] == question.as_str()
+                    && event["content"]["m.mentions"]["user_ids"][0] == "@binh:bridge.test")
         })
     })
     .await;

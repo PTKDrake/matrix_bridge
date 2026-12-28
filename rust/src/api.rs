@@ -286,18 +286,20 @@ impl MatrixDevice {
         Ok(self.client().send(&room_id, &event_type, &content).await?)
     }
 
-    /// Queues a file as `send` does a message.
+    /// Queues a file as `send` does a message. With `reply_to`, the ID of a message, it answers that one.
     pub async fn send_file(
         &self,
         room_id: String,
         name: String,
         mime_type: String,
         data: Vec<u8>,
+        reply_to: Option<String>,
     ) -> Answer<String> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let reply_to = reply_to.map(EventId::parse).transpose().map_err(invalid)?;
         Ok(self
             .client()
-            .send_file(&room_id, &name, &mime_type, data)
+            .send_file(&room_id, &name, &mime_type, data, reply_to)
             .await?)
     }
 

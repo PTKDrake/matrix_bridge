@@ -2377,6 +2377,7 @@ fn wire__crate__api__MatrixDevice_send_file_impl(
             let api_name = <String>::sse_decode(&mut deserializer);
             let api_mime_type = <String>::sse_decode(&mut deserializer);
             let api_data = <Vec<u8>>::sse_decode(&mut deserializer);
+            let api_reply_to = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::MatrixException>(
@@ -2404,6 +2405,7 @@ fn wire__crate__api__MatrixDevice_send_file_impl(
                             api_name,
                             api_mime_type,
                             api_data,
+                            api_reply_to,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)

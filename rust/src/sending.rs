@@ -11,10 +11,11 @@ use matrix_sdk::{
     Client, ComposerDraft, ComposerDraftType, Room, RoomState,
     attachment::AttachmentConfig,
     deserialized_responses::TimelineEvent,
+    room::reply::{EnforceThread, Reply},
     ruma::{
-        OwnedTransactionId, RoomId,
+        OwnedEventId, OwnedTransactionId, RoomId,
         api::client::typing::create_typing_event::v3 as typing,
-        events::{AnyMessageLikeEventContent, MessageLikeEventType},
+        events::{AnyMessageLikeEventContent, MessageLikeEventType, room::message::AddMentions},
         serde::Raw,
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendHandle},
@@ -90,23 +91,29 @@ impl BridgeClient {
         Ok(handle.transaction_id().to_string())
     }
 
-    /// Queues a file as `send` does a message. The store keeps it until it is uploaded.
+    /// Queues a file as `send` does a message. The store keeps it until it is uploaded. With `reply_to` it answers a
+    /// message, whose sender it mentions; that message must be known to the device or, with network, the homeserver.
     pub async fn send_file(
         &self,
         room_id: &RoomId,
         name: &str,
         mime_type: &str,
         data: Vec<u8>,
+        reply_to: Option<OwnedEventId>,
     ) -> Result<String> {
         let _gate = self.sending_gate.lock().await;
         let room = self.writable_room(room_id).await?;
         let mime_type = mime_type.parse().map_err(sdk)?;
         let queue = room.send_queue();
+        let config = AttachmentConfig::new().reply(reply_to.map(|event_id| Reply {
+            event_id,
+            enforce_thread: EnforceThread::Unthreaded,
+            add_mentions: AddMentions::Yes,
+        }));
         // Boxed, as its type is too deep for the compiler.
-        let handle =
-            Box::pin(queue.send_attachment(name, mime_type, data, AttachmentConfig::new()))
-                .await
-                .map_err(sdk)?;
+        let handle = Box::pin(queue.send_attachment(name, mime_type, data, config))
+            .await
+            .map_err(sdk)?;
         Ok(handle.transaction_id().to_string())
     }
 
