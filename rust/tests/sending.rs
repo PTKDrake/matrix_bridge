@@ -331,10 +331,27 @@ async fn nothing_is_queued_while_the_identity_is_unfinished() {
         shown.arrived() == ["rồi"]
     })
     .await;
+
+    // A reset the user did not finish. The store still has the secret storage of before.
+    first.stop_sync().await;
+    first.reset_identity().await.unwrap();
+    assert!(matches!(
+        first.send(&room_id, "m.room.message", &content).await,
+        Err(BridgeError::NotVerified)
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_is_queued_at_once_when_the_network_hangs_after_a_restart() {
+    queues_after_a_restart(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn so_it_is_with_a_store_from_before_the_note_about_the_identity() {
+    queues_after_a_restart(false).await;
+}
+
+async fn queues_after_a_restart(has_note: bool) {
     let server = Homeserver::start().await;
     let session = server.session("an", "AN1").await;
     let an = server.open("AN1", "store key").await.unwrap();
@@ -344,6 +361,11 @@ async fn a_message_is_queued_at_once_when_the_network_hangs_after_a_restart() {
     let binh = server.device("binh", "BINH1").await;
     binh.create_identity().await.unwrap();
     let room_id = encrypted_room(&an, &binh).await;
+    if !has_note {
+        let store = an.sdk().state_store();
+        let note = store.remove_custom_value(b"matrix_bridge.identity_finished");
+        assert_eq!(note.await.unwrap(), Some(vec![1]));
+    }
     drop(an);
     tokio::time::sleep(Duration::from_secs(1)).await;
 

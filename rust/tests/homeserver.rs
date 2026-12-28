@@ -160,7 +160,7 @@ async fn knows(device: &BridgeClient, other: &str) {
 
 /// `new_shows`: the new device shows the code and the verified one scans it, or the other way round.
 async fn verify_with_qr(new_shows: bool) {
-    let server = Homeserver::start().await;
+    let mut server = Homeserver::start().await;
     let (an, binh) = (
         server.device("an", "AN1").await,
         server.device("binh", "BINH1").await,
@@ -206,6 +206,23 @@ async fn verify_with_qr(new_shows: bool) {
     shown.confirm().await.unwrap();
     shown.done().await.unwrap();
     scanned.done().await.unwrap();
+
+    // Nobody asks `trust` before: what the device has must do.
+    reads(&new, &room, &before, "lịch sử").await;
+    eventually("the new device has the identity", || async {
+        let encryption = new.sdk().encryption();
+        let status = encryption.cross_signing_status().await.unwrap();
+        let device = encryption.get_own_device().await.unwrap().unwrap();
+        status.is_complete() && device.is_cross_signed_by_owner()
+    })
+    .await;
+    server.stop();
+    let content = json!({ "msgtype": "m.text", "body": "khi mất mạng" });
+    new.send(&room, "m.room.message", &content).await.unwrap();
+    new.send_file(&room, "a.txt", "text/plain", vec![1])
+        .await
+        .unwrap();
+    server.start_again().await;
 
     eventually("the new device is verified", || async {
         new.trust().await.unwrap() == DeviceTrust::Verified
