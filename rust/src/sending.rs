@@ -262,20 +262,32 @@ impl Outbox {
         true
     }
 
-    /// What is pending beside `events`, which must have been read before this is called.
-    pub(crate) async fn beside(&mut self, events: &[TimelineEvent]) -> Result<Vec<PendingMessage>> {
-        let queue = self.room.send_queue();
-        let (mut echoes, _) = queue.subscribe().await.map_err(sdk)?;
-        let order = self.queue_order().await?;
-        // One that is not there was just uploaded or sent, so it comes first.
-        echoes.sort_by_key(|echo| order.get(&echo.transaction_id));
+    /// Notes the updates that are there already. Tells whether there were any.
+    fn note_waiting(&mut self) -> bool {
+        let mut any = false;
         loop {
             match self.updates.try_recv() {
                 Ok(update) => self.note(Ok(update)),
                 Err(TryRecvError::Lagged(missed)) => self.note(Err(RecvError::Lagged(missed))),
-                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                Err(TryRecvError::Empty | TryRecvError::Closed) => return any,
             };
+            any = true;
         }
+    }
+
+    /// What is pending beside `events`, which must have been read before this is called.
+    pub(crate) async fn beside(&mut self, events: &[TimelineEvent]) -> Result<Vec<PendingMessage>> {
+        let queue = self.room.send_queue();
+        // What the queue tells while it is read may be missing from what was read, so it is read again then.
+        let echoes = loop {
+            let (mut echoes, _) = queue.subscribe().await.map_err(sdk)?;
+            let order = self.queue_order().await?;
+            // One that is not there was just uploaded or sent, so it comes first.
+            echoes.sort_by_key(|echo| order.get(&echo.transaction_id));
+            if !self.note_waiting() {
+                break echoes;
+            }
+        };
         let mut queued = pending(echoes, queue.is_enabled());
         let mut before: HashMap<_, _> = self
             .pending
@@ -296,7 +308,6 @@ impl Outbox {
             .cloned()
             .collect();
         all.extend(queued);
-        // Also what was cancelled after the queue was read.
         all.retain(|message| !self.cancelled.contains(&message.transaction_id));
         if !all.is_empty() {
             // An event may come before the queue tells that it was sent.
