@@ -97,8 +97,9 @@ impl BridgeClient {
             tokio::time::sleep(ALIAS_SETTLES)
         );
         if self.room_of(alias).await?.as_deref() == Some(room_id) {
+            ready?;
             // Only now, as nobody can take back the invitation of someone with the same power.
-            self.finish(room_id, user_id, ready?).await?;
+            self.finish(room_id, user_id).await?;
             return Ok(true);
         }
         let room = self
@@ -110,8 +111,13 @@ impl BridgeClient {
         Ok(false)
     }
 
-    /// Gives the other person the same power in a room this device made, if that is still to be done.
-    async fn finish(&self, room_id: &RoomId, user_id: &UserId, found: Found) -> Result<()> {
+    /// Checks a room a last time, as it can change while a call waits, and gives the other person the same power in one
+    /// this device made, if that is still to be done.
+    async fn finish(&self, room_id: &RoomId, user_id: &UserId) -> Result<()> {
+        let found = self.inspect(room_id, user_id).await?;
+        if !found.peer.as_ref().is_some_and(is_active) {
+            return Err(BridgeError::PeerNotInRoom);
+        }
         let Some(mut levels) = found.unfinished else {
             return Ok(());
         };
@@ -147,15 +153,23 @@ impl BridgeClient {
         if joins {
             self.join(room_id).await?;
         }
-        let error = match self.ready(room_id, user_id, invite_again).await {
-            Ok(found) => return self.finish(room_id, user_id, found).await,
-            Err(error) => error,
+        let opened = async {
+            self.ready(room_id, user_id, invite_again).await?;
+            // It may have gone to another room meanwhile, where the next call leads.
+            if self.room_of(alias).await?.as_deref() != Some(room_id) {
+                return Err(BridgeError::UnknownRoom);
+            }
+            self.finish(room_id, user_id).await
+        };
+        let Err(error) = opened.await else {
+            return Ok(());
         };
         let wrong = matches!(
             error,
             BridgeError::InvalidDirectRoom
                 | BridgeError::RoomNotEncrypted
                 | BridgeError::PeerNotInRoom
+                | BridgeError::UnknownRoom
         );
         if joins
             && wrong
@@ -249,8 +263,8 @@ impl BridgeClient {
     }
 
     /// Checks a room, and waits until this device knows enough of it to send. Only a room that is right gets a new
-    /// invitation. It is checked again at the end, as it can change while this waits.
-    async fn ready(&self, room_id: &RoomId, user_id: &UserId, invite_again: bool) -> Result<Found> {
+    /// invitation.
+    async fn ready(&self, room_id: &RoomId, user_id: &UserId, invite_again: bool) -> Result<()> {
         match self.inspect(room_id, user_id).await?.peer {
             Some(membership) if is_active(&membership) => {}
             Some(MembershipState::Leave) if invite_again => {
@@ -265,12 +279,7 @@ impl BridgeClient {
             }
             _ => return Err(BridgeError::PeerNotInRoom),
         }
-        self.arrival(room_id, user_id).await?;
-        let found = self.inspect(room_id, user_id).await?;
-        if !found.peer.as_ref().is_some_and(is_active) {
-            return Err(BridgeError::PeerNotInRoom);
-        }
-        Ok(found)
+        self.arrival(room_id, user_id).await
     }
 
     /// Waits until the store has what the SDK goes by when it encrypts for the other person.

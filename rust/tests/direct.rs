@@ -405,3 +405,59 @@ async fn a_room_whose_making_was_interrupted_is_finished_once() {
     let room = an.sdk().get_room(&other).unwrap();
     assert_eq!(room.power_levels().await.unwrap().for_user(peer), int!(0));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_who_declines_while_the_alias_settles_is_noticed() {
+    let server = Homeserver::start().await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    let (opened, room_id) = tokio::join!(open(&an, &binh, "dm_an_binh"), async {
+        eventually("the invitation arrives", || async {
+            !binh.invitations().is_empty()
+        })
+        .await;
+        // The room is ready by now, and only the alias is waited for.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let room_id = binh.invitations().remove(0);
+        let room = binh.sdk().get_room(&room_id).unwrap();
+        room.leave().await.unwrap();
+        room_id
+    });
+    assert!(matches!(opened, Err(BridgeError::PeerNotInRoom)));
+    let levels = an.room_state(&room_id, "m.room.power_levels").await;
+    let peer = binh.sdk().user_id().unwrap().as_str();
+    assert!(levels.unwrap().unwrap()["users"].get(peer).is_none());
+
+    let again = open_or(&an, &binh, "dm_an_binh", true).await.unwrap();
+    assert_eq!(again, room_id);
+    has_power(&an, &binh, &room_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_loses_its_alias_while_it_opens_is_not_the_one() {
+    let server = Homeserver::start().await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    let alias = RoomAliasId::parse("#dm_an_binh:bridge.test").unwrap();
+    let invited = || async {
+        eventually("the invitation arrives", || async {
+            !binh.invitations().is_empty()
+        })
+        .await;
+    };
+    let room_id = open(&an, &binh, "dm_an_binh").await.unwrap();
+    invited().await;
+    let room = binh.sdk().get_room(&room_id).unwrap();
+    room.leave().await.unwrap();
+    sees(&an, &room_id, 1).await;
+
+    // Without a sync the call waits.
+    an.stop_sync().await;
+    let (opened, ()) = tokio::join!(open_or(&an, &binh, "dm_an_binh", true), async {
+        invited().await;
+        an.sdk().remove_room_alias(&alias).await.unwrap();
+        an.start_sync();
+    });
+    assert!(matches!(opened, Err(BridgeError::UnknownRoom)));
+    let next = open(&an, &binh, "dm_an_binh").await.unwrap();
+    assert_ne!(next, room_id);
+    assert_eq!(open(&binh, &an, "dm_an_binh").await.unwrap(), next);
+}
