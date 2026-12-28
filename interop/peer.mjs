@@ -49,9 +49,9 @@ async function showCode() {
   return Buffer.from(bytes).toString('base64');
 }
 
-// --- The latest messages, shared as O-Bee web does (web/apps/workspace/src/store/chat-history-sharing.ts)
+// --- The latest messages, shared as a web app can do on top of matrix-js-sdk
 
-const ROOM_HISTORY = 'vn.ors.obee.room_history';
+const ROOM_HISTORY = 'org.example.room_history';
 
 /** The index of a Megolm message in its session: version 3, then field 1 as a varint. */
 function megolmIndex(ciphertext) {
@@ -176,7 +176,7 @@ const commands = {
       { content: { history_visibility: 'shared' }, state_key: '', type: 'm.room.history_visibility' },
     ];
     if (historySharing !== undefined) {
-      initial_state.push({ content: { allowed: historySharing }, state_key: '', type: 'vn.ors.obee.history_sharing' });
+      initial_state.push({ content: { allowed: historySharing }, state_key: '', type: 'org.example.history_sharing' });
     }
     const { room_id } = await client.createRoom({ initial_state, preset: 'private_chat' });
     await wait('the room', () => client.getRoom(room_id)?.getMyMembership() === 'join');

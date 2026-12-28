@@ -223,7 +223,7 @@ async fn a_new_app_scans_the_code_of_a_verified_web() {
     web.reads(room.as_str(), &answer, "từ app").await;
 }
 
-const ROOM_HISTORY: &str = "vn.ors.obee.room_history";
+const ROOM_HISTORY: &str = "org.example.room_history";
 
 async fn joins(app: &BridgeClient, room: &RoomId) {
     eventually("the invitation arrives", || async {
@@ -258,12 +258,12 @@ async fn next_of(
     .expect("the message arrives")
 }
 
-/// What O-Bee applies before importing the latest messages a member shared: the group allows sharing, and the
+/// What an app applies before importing the latest messages a member shared: the group allows sharing, and the
 /// sender may add members.
 async fn import_shared_history(app: &BridgeClient, message: &SignedToDevice) -> usize {
     let room = RoomId::parse(message.content["room_id"].as_str().unwrap()).unwrap();
     let allowed = app
-        .room_state(&room, "vn.ors.obee.history_sharing")
+        .room_state(&room, "org.example.history_sharing")
         .await
         .unwrap()
         .is_none_or(|setting| setting["allowed"] == json!(true));
@@ -317,7 +317,7 @@ async fn the_app_takes_the_latest_messages_the_web_shares_and_nothing_before() {
         json!({ "roomId": room, "userId": "@binh:bridge.test", "fromEventId": latest }),
     )
     .await;
-    // The keys come before the user has joined, as in O-Bee: the app keeps them until it has.
+    // The keys come before the user has joined, as they may: the app keeps them until it has.
     let message = next_of(&mut messages, ROOM_HISTORY).await;
     assert_eq!(message.sender, "@an:bridge.test");
     assert_eq!(message.device_id, "WEB1");
