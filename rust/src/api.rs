@@ -544,6 +544,46 @@ impl MatrixDevice {
         });
     }
 
+    /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+    pub async fn account_data(&self, event_type: String) -> Answer<Option<String>> {
+        let content = self.client().account_data(&event_type).await?;
+        Ok(content.map(|content| content.to_string()))
+    }
+
+    /// As `account_data`, as the homeserver has it now.
+    pub async fn fetch_account_data(&self, event_type: String) -> Answer<Option<String>> {
+        let content = self.client().fetch_account_data(&event_type).await?;
+        Ok(content.map(|content| content.to_string()))
+    }
+
+    /// Replaces one piece of account data with a JSON object. `account_data` has it after the next sync.
+    pub async fn set_account_data(&self, event_type: String, content: String) -> Answer<()> {
+        let content = serde_json::from_str(&content).map_err(invalid)?;
+        Ok(self
+            .client()
+            .set_account_data(&event_type, &content)
+            .await?)
+    }
+
+    /// The types of the account data every sync brings, until Dart stops listening; `account_data` has the new
+    /// content by then.
+    pub async fn account_data_changes(&self, sink: StreamSink<String>) {
+        let mut changes = self.client().account_data_changes();
+        self.runtime.spawn(async move {
+            while let Some(event_type) = changes.next().await {
+                if sink.add(event_type).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none
+    /// after another device replaced it. Asks the homeserver.
+    pub async fn recovery_key_id(&self, recovery_key: String) -> Answer<Option<String>> {
+        Ok(self.client().recovery_key_id(&recovery_key).await?)
+    }
+
     /// The devices of the account, as the homeserver lists them now.
     pub async fn devices(&self) -> Answer<Vec<MatrixAccountDevice>> {
         let devices = self.client().devices().await?;

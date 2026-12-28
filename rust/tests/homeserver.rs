@@ -463,6 +463,62 @@ async fn a_device_without_the_private_keys_verifies_nobody_until_it_has_them() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn account_data_reaches_the_other_devices() {
+    const TYPE: &str = "org.example.note";
+    let server = Homeserver::start().await;
+    let (first, second) = (
+        server.device("an", "AN1").await,
+        server.device("an", "AN2").await,
+    );
+    assert_eq!(first.account_data(TYPE).await.unwrap(), None);
+    assert_eq!(first.fetch_account_data(TYPE).await.unwrap(), None);
+
+    let mut changes = second.account_data_changes();
+    for text in ["one", "two"] {
+        let content = json!({ "text": text });
+        first.set_account_data(TYPE, &content).await.unwrap();
+        assert_eq!(
+            first.fetch_account_data(TYPE).await.unwrap(),
+            Some(content.clone())
+        );
+        let told = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while changes.next().await.unwrap() != TYPE {}
+        });
+        told.await.unwrap();
+        assert_eq!(second.account_data(TYPE).await.unwrap(), Some(content));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_is_known_as_the_current_one_until_it_is_replaced() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    let old = an.create_identity().await.unwrap();
+    let of_binh = binh.create_identity().await.unwrap();
+    let id = an.recovery_key_id(&old).await.unwrap().unwrap();
+    let default = "m.secret_storage.default_key";
+    assert_eq!(
+        an.fetch_account_data(default).await.unwrap(),
+        Some(json!({ "key": id }))
+    );
+    assert_eq!(an.recovery_key_id(&of_binh).await.unwrap(), None);
+    assert!(matches!(
+        an.recovery_key_id("no recovery key").await,
+        Err(BridgeError::MalformedRecoveryKey)
+    ));
+
+    let other = server.device("an", "AN2").await;
+    other.recover(&old).await.unwrap();
+    let new = other.new_recovery_key().await.unwrap();
+    assert_eq!(an.recovery_key_id(&old).await.unwrap(), None);
+    let new_id = an.recovery_key_id(&new).await.unwrap().unwrap();
+    assert_ne!(new_id, id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_devices_of_the_account() {
     let server = Homeserver::start().await;
     let old = server.device("an", "AN1").await;

@@ -677,15 +677,21 @@ pub(crate) fn shown(event: &TimelineEvent) -> Result<Message> {
 
 fn recovery_error(error: RecoveryError) -> BridgeError {
     match error {
-        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(DecodeError::Mac(_))) => {
-            BridgeError::WrongRecoveryKey
+        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(error)) => {
+            decode_error(error)
         }
-        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(
-            DecodeError::Base58(_)
-            | DecodeError::KeyLength(..)
-            | DecodeError::Prefix(..)
-            | DecodeError::Parity(..),
-        )) => BridgeError::MalformedRecoveryKey,
+        error => sdk(error),
+    }
+}
+
+/// Why a text is not the recovery key of the account.
+pub(crate) fn decode_error(error: DecodeError) -> BridgeError {
+    match error {
+        DecodeError::Mac(_) => BridgeError::WrongRecoveryKey,
+        DecodeError::Base58(_)
+        | DecodeError::KeyLength(..)
+        | DecodeError::Prefix(..)
+        | DecodeError::Parity(..) => BridgeError::MalformedRecoveryKey,
         error => sdk(error),
     }
 }

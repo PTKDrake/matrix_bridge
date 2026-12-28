@@ -6,6 +6,7 @@
 // The futures of the SDK are nested deeper than the compiler follows by default.
 #![recursion_limit = "256"]
 
+mod account_data;
 #[cfg(target_os = "android")]
 mod android;
 pub mod api;

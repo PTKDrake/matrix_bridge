@@ -12,6 +12,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
+  /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+  Future<String?> accountData({required String eventType});
+
+  /// The types of the account data every sync brings, until Dart stops listening; `account_data` has the new
+  /// content by then.
+  Stream<String> accountDataChanges();
+
   /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
   Future<bool> cancel({required String roomId, required String transactionId});
 
@@ -30,6 +37,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// What the user was writing in a room, from the encrypted store; empty when that is nothing.
   Future<String> draft({required String roomId});
+
+  /// As `account_data`, as the homeserver has it now.
+  Future<String?> fetchAccountData({required String eventType});
 
   /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key.
   Future<String> finishReset({
@@ -103,6 +113,10 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   Future<void> recover({required String recoveryKey});
 
+  /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none
+  /// after another device replaced it. Asks the homeserver.
+  Future<String?> recoveryKeyId({required String recoveryKey});
+
   Future<MatrixVerification> requestVerification();
 
   Future<MatrixIdentityReset> resetIdentity();
@@ -147,6 +161,12 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Returns the event ID.
   Future<String> sendText({required String roomId, required String body});
+
+  /// Replaces one piece of account data with a JSON object. `account_data` has it after the next sync.
+  Future<void> setAccountData({
+    required String eventType,
+    required String content,
+  });
 
   /// Encrypted to-device messages from devices their owners signed, until Dart stops listening.
   Stream<MatrixToDevice> signedToDevice();
