@@ -9,7 +9,7 @@ use matrix_sdk::{
         api::{
             client::{
                 room::create_room::v3 as create_room,
-                state::{get_state_events, send_state_event},
+                state::{get_state_event_for_key, get_state_events, send_state_event},
             },
             error::ErrorKind,
         },
@@ -92,8 +92,9 @@ impl BridgeClient {
         alias: &RoomAliasId,
         user_id: &UserId,
     ) -> Result<bool> {
+        let mut invites = false;
         let (ready, ()) = tokio::join!(
-            self.ready(room_id, user_id, false),
+            self.ready(room_id, user_id, false, &mut invites),
             tokio::time::sleep(ALIAS_SETTLES)
         );
         if self.room_of(alias).await?.as_deref() == Some(room_id) {
@@ -153,12 +154,16 @@ impl BridgeClient {
         if joins {
             self.join(room_id).await?;
         }
+        let mut invites = false;
         let opened = async {
-            self.ready(room_id, user_id, invite_again).await?;
-            // It may have gone to another room meanwhile, where the next call leads.
+            let ready = self
+                .ready(room_id, user_id, invite_again, &mut invites)
+                .await;
+            // It may have gone to another room meanwhile, where the next call leads, also when this one waited in vain.
             if self.room_of(alias).await?.as_deref() != Some(room_id) {
                 return Err(BridgeError::UnknownRoom);
             }
+            ready?;
             self.finish(room_id, user_id).await
         };
         let Err(error) = opened.await else {
@@ -171,6 +176,9 @@ impl BridgeClient {
                 | BridgeError::PeerNotInRoom
                 | BridgeError::UnknownRoom
         );
+        if invites && wrong {
+            self.take_back_invitation(room_id, user_id).await;
+        }
         if joins
             && wrong
             && let Some(room) = self.client.get_room(room_id)
@@ -262,13 +270,37 @@ impl BridgeClient {
         }
     }
 
+    /// Takes back an invitation of this call, or else the two could still meet in the wrong room. Whoever accepted it
+    /// already stays. Not everyone may do this, and the call has failed anyway.
+    async fn take_back_invitation(&self, room_id: &RoomId, user_id: &UserId) {
+        let request = get_state_event_for_key::v3::Request::new(
+            room_id.to_owned(),
+            StateEventType::RoomMember,
+            user_id.to_string(),
+        );
+        let is_invited = self.client.send(request).await.is_ok_and(|answer| {
+            serde_json::from_str::<Value>(answer.event_or_content.get())
+                .is_ok_and(|content| content["membership"] == "invite")
+        });
+        if is_invited && let Some(room) = self.client.get_room(room_id) {
+            let _ = room.kick_user(user_id, None).await;
+        }
+    }
+
     /// Checks a room, and waits until this device knows enough of it to send. Only a room that is right gets a new
-    /// invitation.
-    async fn ready(&self, room_id: &RoomId, user_id: &UserId, invite_again: bool) -> Result<()> {
+    /// invitation, which `invites` tells, also when this fails afterwards.
+    async fn ready(
+        &self,
+        room_id: &RoomId,
+        user_id: &UserId,
+        invite_again: bool,
+        invites: &mut bool,
+    ) -> Result<()> {
         match self.inspect(room_id, user_id).await?.peer {
             Some(membership) if is_active(&membership) => {}
             Some(MembershipState::Leave) if invite_again => {
                 let room = self.client.get_room(room_id);
+                *invites = true;
                 room.ok_or(BridgeError::UnknownRoom)?
                     .invite_user_by_id(user_id)
                     .await

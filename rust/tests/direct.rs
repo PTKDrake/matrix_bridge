@@ -459,5 +459,24 @@ async fn a_room_that_loses_its_alias_while_it_opens_is_not_the_one() {
     assert!(matches!(opened, Err(BridgeError::UnknownRoom)));
     let next = open(&an, &binh, "dm_an_binh").await.unwrap();
     assert_ne!(next, room_id);
+    eventually("only the invitation to the second is left", || async {
+        binh.invitations() == [next.clone()]
+    })
+    .await;
+    assert!(binh.join(&room_id).await.is_err());
     assert_eq!(open(&binh, &an, "dm_an_binh").await.unwrap(), next);
+
+    // Someone who accepted in time is not put out.
+    let room = binh.sdk().get_room(&next).unwrap();
+    room.leave().await.unwrap();
+    sees(&an, &next, 1).await;
+    an.stop_sync().await;
+    let (opened, ()) = tokio::join!(open_or(&an, &binh, "dm_an_binh", true), async {
+        accept(&binh, &next).await;
+        an.sdk().remove_room_alias(&alias).await.unwrap();
+        an.start_sync();
+    });
+    assert!(matches!(opened, Err(BridgeError::UnknownRoom)));
+    sees(&an, &next, 2).await;
+    assert_eq!(state(&binh, &next), Some(RoomState::Joined));
 }
