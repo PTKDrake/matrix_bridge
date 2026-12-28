@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 820711607;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 2073161590;
 
 // Section: executor
 
@@ -165,6 +165,66 @@ fn wire__crate__api__MatrixDevice_account_data_changes_impl(
                             )
                             .await;
                         })?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__MatrixDevice_approve_identity_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "MatrixDevice_approve_identity",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>,
+            >>::sse_decode(&mut deserializer);
+            let api_user_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::MatrixException>(
+                    (move || async move {
+                        let mut api_that_guard = None;
+                        let decode_indices_ =
+                            flutter_rust_bridge::for_generated::lockable_compute_decode_order(
+                                vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                    &api_that, 0, false,
+                                )],
+                            );
+                        for i in decode_indices_ {
+                            match i {
+                                0 => {
+                                    api_that_guard =
+                                        Some(api_that.lockable_decode_async_ref().await)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let api_that_guard = api_that_guard.unwrap();
+                        let output_ok = crate::api::MatrixDevice::approve_identity(
+                            &*api_that_guard,
+                            api_user_id,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -632,6 +692,71 @@ fn wire__crate__api__MatrixDevice_finish_reset_impl(
                             &*api_that_guard,
                             api_reset,
                             api_auth,
+                        )
+                        .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__MatrixDevice_identity_changes_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "MatrixDevice_identity_changes",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>,
+            >>::sse_decode(&mut deserializer);
+            let api_room_id = <String>::sse_decode(&mut deserializer);
+            let api_sink =
+                <StreamSink<Vec<String>, flutter_rust_bridge::for_generated::SseCodec>>::sse_decode(
+                    &mut deserializer,
+                );
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::MatrixException>(
+                    (move || async move {
+                        let mut api_that_guard = None;
+                        let decode_indices_ =
+                            flutter_rust_bridge::for_generated::lockable_compute_decode_order(
+                                vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                    &api_that, 0, false,
+                                )],
+                            );
+                        for i in decode_indices_ {
+                            match i {
+                                0 => {
+                                    api_that_guard =
+                                        Some(api_that.lockable_decode_async_ref().await)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let api_that_guard = api_that_guard.unwrap();
+                        let output_ok = crate::api::MatrixDevice::identity_changes(
+                            &*api_that_guard,
+                            api_room_id,
+                            api_sink,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -3959,17 +4084,18 @@ impl SseDecode for crate::api::MatrixErrorKind {
             8 => crate::api::MatrixErrorKind::PeerNotInRoom,
             9 => crate::api::MatrixErrorKind::SyncTimeout,
             10 => crate::api::MatrixErrorKind::NotJoined,
-            11 => crate::api::MatrixErrorKind::InvalidRoomKeys,
-            12 => crate::api::MatrixErrorKind::OtherSession,
-            13 => crate::api::MatrixErrorKind::UnsupportedVerification,
-            14 => crate::api::MatrixErrorKind::VerificationCancelled,
-            15 => crate::api::MatrixErrorKind::VerificationTimedOut,
-            16 => crate::api::MatrixErrorKind::VerificationTaken,
-            17 => crate::api::MatrixErrorKind::InvalidQrCode,
-            18 => crate::api::MatrixErrorKind::MalformedRecoveryKey,
-            19 => crate::api::MatrixErrorKind::WrongRecoveryKey,
-            20 => crate::api::MatrixErrorKind::UnsupportedAuth,
-            21 => crate::api::MatrixErrorKind::Other,
+            11 => crate::api::MatrixErrorKind::IdentityChanged,
+            12 => crate::api::MatrixErrorKind::InvalidRoomKeys,
+            13 => crate::api::MatrixErrorKind::OtherSession,
+            14 => crate::api::MatrixErrorKind::UnsupportedVerification,
+            15 => crate::api::MatrixErrorKind::VerificationCancelled,
+            16 => crate::api::MatrixErrorKind::VerificationTimedOut,
+            17 => crate::api::MatrixErrorKind::VerificationTaken,
+            18 => crate::api::MatrixErrorKind::InvalidQrCode,
+            19 => crate::api::MatrixErrorKind::MalformedRecoveryKey,
+            20 => crate::api::MatrixErrorKind::WrongRecoveryKey,
+            21 => crate::api::MatrixErrorKind::UnsupportedAuth,
+            22 => crate::api::MatrixErrorKind::Other,
             _ => unreachable!("Invalid variant for MatrixErrorKind: {}", inner),
         };
     }
@@ -4193,6 +4319,7 @@ impl SseDecode for crate::api::MatrixSyncState {
             0 => crate::api::MatrixSyncState::Waiting,
             1 => crate::api::MatrixSyncState::Online,
             2 => crate::api::MatrixSyncState::Offline,
+            3 => crate::api::MatrixSyncState::SignedOut,
             _ => unreachable!("Invalid variant for MatrixSyncState: {}", inner),
         };
     }
@@ -4400,101 +4527,107 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        3 => wire__crate__api__MatrixDevice_cancel_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__MatrixDevice_clear_drafts_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__MatrixDevice_create_identity_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__MatrixDevice_device_changes_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__MatrixDevice_devices_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__MatrixDevice_draft_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__MatrixDevice_fetch_account_data_impl(
+        3 => {
+            wire__crate__api__MatrixDevice_approve_identity_impl(port, ptr, rust_vec_len, data_len)
+        }
+        4 => wire__crate__api__MatrixDevice_cancel_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__MatrixDevice_clear_drafts_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__MatrixDevice_create_identity_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__MatrixDevice_device_changes_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__MatrixDevice_devices_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__MatrixDevice_draft_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__MatrixDevice_fetch_account_data_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        10 => wire__crate__api__MatrixDevice_finish_reset_impl(port, ptr, rust_vec_len, data_len),
-        11 => {
+        11 => wire__crate__api__MatrixDevice_finish_reset_impl(port, ptr, rust_vec_len, data_len),
+        12 => {
+            wire__crate__api__MatrixDevice_identity_changes_impl(port, ptr, rust_vec_len, data_len)
+        }
+        13 => {
             wire__crate__api__MatrixDevice_import_room_keys_impl(port, ptr, rust_vec_len, data_len)
         }
-        12 => wire__crate__api__MatrixDevice_incoming_verifications_impl(
+        14 => wire__crate__api__MatrixDevice_incoming_verifications_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        13 => wire__crate__api__MatrixDevice_join_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__MatrixDevice_load_older_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__MatrixDevice_mark_read_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__MatrixDevice_mark_read_to_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__MatrixDevice_mark_unread_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__MatrixDevice_may_invite_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__MatrixDevice_message_impl(port, ptr, rust_vec_len, data_len),
-        20 => {
+        15 => wire__crate__api__MatrixDevice_join_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__MatrixDevice_load_older_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__MatrixDevice_mark_read_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__MatrixDevice_mark_read_to_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__MatrixDevice_mark_unread_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__MatrixDevice_may_invite_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__MatrixDevice_message_impl(port, ptr, rust_vec_len, data_len),
+        22 => {
             wire__crate__api__MatrixDevice_new_recovery_key_impl(port, ptr, rust_vec_len, data_len)
         }
-        21 => wire__crate__api__MatrixDevice_notification_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__MatrixDevice_open_impl(port, ptr, rust_vec_len, data_len),
-        23 => {
+        23 => wire__crate__api__MatrixDevice_notification_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__MatrixDevice_open_impl(port, ptr, rust_vec_len, data_len),
+        25 => {
             wire__crate__api__MatrixDevice_open_direct_room_impl(port, ptr, rust_vec_len, data_len)
         }
-        24 => wire__crate__api__MatrixDevice_recover_impl(port, ptr, rust_vec_len, data_len),
-        25 => {
+        26 => wire__crate__api__MatrixDevice_recover_impl(port, ptr, rust_vec_len, data_len),
+        27 => {
             wire__crate__api__MatrixDevice_recovery_key_id_impl(port, ptr, rust_vec_len, data_len)
         }
-        26 => wire__crate__api__MatrixDevice_request_verification_impl(
+        28 => wire__crate__api__MatrixDevice_request_verification_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        27 => wire__crate__api__MatrixDevice_reset_identity_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__MatrixDevice_restore_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__MatrixDevice_retry_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__MatrixDevice_room_state_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__MatrixDevice_rooms_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__MatrixDevice_save_draft_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__MatrixDevice_send_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__MatrixDevice_send_file_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__MatrixDevice_send_text_impl(port, ptr, rust_vec_len, data_len),
-        36 => {
+        29 => wire__crate__api__MatrixDevice_reset_identity_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__MatrixDevice_restore_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__MatrixDevice_retry_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__MatrixDevice_room_state_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__MatrixDevice_rooms_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__MatrixDevice_save_draft_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__MatrixDevice_send_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__MatrixDevice_send_file_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__MatrixDevice_send_text_impl(port, ptr, rust_vec_len, data_len),
+        38 => {
             wire__crate__api__MatrixDevice_set_account_data_impl(port, ptr, rust_vec_len, data_len)
         }
-        37 => {
+        39 => {
             wire__crate__api__MatrixDevice_signed_to_device_impl(port, ptr, rust_vec_len, data_len)
         }
-        38 => wire__crate__api__MatrixDevice_start_sync_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__MatrixDevice_stop_sync_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__MatrixDevice_sync_state_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__MatrixDevice_thumbnail_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__MatrixDevice_timeline_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__MatrixDevice_trust_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__MatrixDevice_typing_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__MatrixQr_confirm_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__MatrixQr_done_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__MatrixQr_scanned_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__MatrixVerificationRequest_accept_impl(
+        40 => wire__crate__api__MatrixDevice_start_sync_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__MatrixDevice_stop_sync_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__MatrixDevice_sync_state_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__MatrixDevice_thumbnail_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__MatrixDevice_timeline_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__MatrixDevice_trust_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__MatrixDevice_typing_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__MatrixQr_confirm_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__MatrixQr_done_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__MatrixQr_scanned_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__MatrixVerificationRequest_accept_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        51 => wire__crate__api__MatrixVerificationRequest_decline_impl(
+        53 => wire__crate__api__MatrixVerificationRequest_decline_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        53 => wire__crate__api__MatrixVerificationRequest_ended_impl(
+        55 => wire__crate__api__MatrixVerificationRequest_ended_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        55 => wire__crate__api__MatrixVerification_cancel_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__MatrixVerification_ended_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__MatrixVerification_ready_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__MatrixVerification_scan_qr_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__MatrixVerification_show_qr_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__MatrixVerification_cancel_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__MatrixVerification_ended_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__MatrixVerification_ready_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__MatrixVerification_scan_qr_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__MatrixVerification_show_qr_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4507,13 +4640,13 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        45 => wire__crate__api__MatrixIdentityReset_auth_session_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__MatrixQr_bytes_impl(ptr, rust_vec_len, data_len),
-        52 => {
+        47 => wire__crate__api__MatrixIdentityReset_auth_session_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__MatrixQr_bytes_impl(ptr, rust_vec_len, data_len),
+        54 => {
             wire__crate__api__MatrixVerificationRequest_device_id_impl(ptr, rust_vec_len, data_len)
         }
-        54 => wire__crate__api__MatrixVerificationRequest_methods_impl(ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__MatrixVerification_device_id_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__MatrixVerificationRequest_methods_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__MatrixVerification_device_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4645,17 +4778,18 @@ impl flutter_rust_bridge::IntoDart for crate::api::MatrixErrorKind {
             Self::PeerNotInRoom => 8.into_dart(),
             Self::SyncTimeout => 9.into_dart(),
             Self::NotJoined => 10.into_dart(),
-            Self::InvalidRoomKeys => 11.into_dart(),
-            Self::OtherSession => 12.into_dart(),
-            Self::UnsupportedVerification => 13.into_dart(),
-            Self::VerificationCancelled => 14.into_dart(),
-            Self::VerificationTimedOut => 15.into_dart(),
-            Self::VerificationTaken => 16.into_dart(),
-            Self::InvalidQrCode => 17.into_dart(),
-            Self::MalformedRecoveryKey => 18.into_dart(),
-            Self::WrongRecoveryKey => 19.into_dart(),
-            Self::UnsupportedAuth => 20.into_dart(),
-            Self::Other => 21.into_dart(),
+            Self::IdentityChanged => 11.into_dart(),
+            Self::InvalidRoomKeys => 12.into_dart(),
+            Self::OtherSession => 13.into_dart(),
+            Self::UnsupportedVerification => 14.into_dart(),
+            Self::VerificationCancelled => 15.into_dart(),
+            Self::VerificationTimedOut => 16.into_dart(),
+            Self::VerificationTaken => 17.into_dart(),
+            Self::InvalidQrCode => 18.into_dart(),
+            Self::MalformedRecoveryKey => 19.into_dart(),
+            Self::WrongRecoveryKey => 20.into_dart(),
+            Self::UnsupportedAuth => 21.into_dart(),
+            Self::Other => 22.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -4945,6 +5079,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MatrixSyncState {
             Self::Waiting => 0.into_dart(),
             Self::Online => 1.into_dart(),
             Self::Offline => 2.into_dart(),
+            Self::SignedOut => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -5400,17 +5535,18 @@ impl SseEncode for crate::api::MatrixErrorKind {
                 crate::api::MatrixErrorKind::PeerNotInRoom => 8,
                 crate::api::MatrixErrorKind::SyncTimeout => 9,
                 crate::api::MatrixErrorKind::NotJoined => 10,
-                crate::api::MatrixErrorKind::InvalidRoomKeys => 11,
-                crate::api::MatrixErrorKind::OtherSession => 12,
-                crate::api::MatrixErrorKind::UnsupportedVerification => 13,
-                crate::api::MatrixErrorKind::VerificationCancelled => 14,
-                crate::api::MatrixErrorKind::VerificationTimedOut => 15,
-                crate::api::MatrixErrorKind::VerificationTaken => 16,
-                crate::api::MatrixErrorKind::InvalidQrCode => 17,
-                crate::api::MatrixErrorKind::MalformedRecoveryKey => 18,
-                crate::api::MatrixErrorKind::WrongRecoveryKey => 19,
-                crate::api::MatrixErrorKind::UnsupportedAuth => 20,
-                crate::api::MatrixErrorKind::Other => 21,
+                crate::api::MatrixErrorKind::IdentityChanged => 11,
+                crate::api::MatrixErrorKind::InvalidRoomKeys => 12,
+                crate::api::MatrixErrorKind::OtherSession => 13,
+                crate::api::MatrixErrorKind::UnsupportedVerification => 14,
+                crate::api::MatrixErrorKind::VerificationCancelled => 15,
+                crate::api::MatrixErrorKind::VerificationTimedOut => 16,
+                crate::api::MatrixErrorKind::VerificationTaken => 17,
+                crate::api::MatrixErrorKind::InvalidQrCode => 18,
+                crate::api::MatrixErrorKind::MalformedRecoveryKey => 19,
+                crate::api::MatrixErrorKind::WrongRecoveryKey => 20,
+                crate::api::MatrixErrorKind::UnsupportedAuth => 21,
+                crate::api::MatrixErrorKind::Other => 22,
                 _ => {
                     unimplemented!("");
                 }
@@ -5575,6 +5711,7 @@ impl SseEncode for crate::api::MatrixSyncState {
                 crate::api::MatrixSyncState::Waiting => 0,
                 crate::api::MatrixSyncState::Online => 1,
                 crate::api::MatrixSyncState::Offline => 2,
+                crate::api::MatrixSyncState::SignedOut => 3,
                 _ => {
                     unimplemented!("");
                 }

@@ -19,6 +19,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// content by then.
   Stream<String> accountDataChanges();
 
+  /// Accepts the identity a person has now, for every room.
+  Future<void> approveIdentity({required String userId});
+
   /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
   Future<bool> cancel({required String roomId, required String transactionId});
 
@@ -41,11 +44,16 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// As `account_data`, as the homeserver has it now.
   Future<String?> fetchAccountData({required String eventType});
 
-  /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key.
+  /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
+  /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on.
   Future<String> finishReset({
     required MatrixIdentityReset reset,
     required String auth,
   });
+
+  /// The members of a room whose chat identity is not the one this device knew, now and after every change, until Dart
+  /// stops listening. Nothing can be sent there while there is one.
+  Stream<List<String>> identityChanges({required String roomId});
 
   /// `keys` is a JSON list in the format of a key export, all of the room. Returns how many were new.
   Future<int> importRoomKeys({required String roomId, required String keys});
@@ -119,6 +127,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   Future<MatrixVerification> requestVerification();
 
+  /// Starts replacing the identity of the account. Nothing changes before `finish_reset`.
   Future<MatrixIdentityReset> resetIdentity();
 
   Future<void> restore({
@@ -306,6 +315,9 @@ enum MatrixErrorKind {
   /// The device is offline, or the homeserver is slow.
   syncTimeout,
   notJoined,
+
+  /// Someone in the room replaced their chat identity: `approve_identity` first.
+  identityChanged,
   invalidRoomKeys,
   otherSession,
   unsupportedVerification,
@@ -733,6 +745,9 @@ enum MatrixSyncState {
 
   /// The last sync failed; it is tried again.
   offline,
+
+  /// This device was signed out. Nothing syncs again.
+  signedOut,
 }
 
 class MatrixTakenBack {

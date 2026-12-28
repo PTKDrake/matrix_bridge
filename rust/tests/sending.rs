@@ -332,13 +332,9 @@ async fn nothing_is_queued_while_the_identity_is_unfinished() {
     })
     .await;
 
-    // A reset the user did not finish. The store still has the secret storage of before.
-    first.stop_sync().await;
+    // A reset the user did not finish changed nothing.
     first.reset_identity().await.unwrap();
-    assert!(matches!(
-        first.send(&room_id, "m.room.message", &content).await,
-        Err(BridgeError::NotVerified)
-    ));
+    send(&first, &room_id, "vẫn vậy").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

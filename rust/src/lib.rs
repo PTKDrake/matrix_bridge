@@ -18,6 +18,7 @@ mod error;
 #[rustfmt::skip]
 mod frb_generated;
 mod history;
+mod identities;
 mod rooms;
 mod sending;
 mod timeline;

@@ -42,6 +42,8 @@ pub enum MatrixErrorKind {
     /// The device is offline, or the homeserver is slow.
     SyncTimeout,
     NotJoined,
+    /// Someone in the room replaced their chat identity: `approve_identity` first.
+    IdentityChanged,
     InvalidRoomKeys,
     OtherSession,
     UnsupportedVerification,
@@ -82,6 +84,7 @@ impl From<BridgeError> for MatrixException {
             BridgeError::PeerNotInRoom => MatrixErrorKind::PeerNotInRoom,
             BridgeError::SyncTimeout => MatrixErrorKind::SyncTimeout,
             BridgeError::NotJoined => MatrixErrorKind::NotJoined,
+            BridgeError::IdentityChanged => MatrixErrorKind::IdentityChanged,
             BridgeError::OtherSession => MatrixErrorKind::OtherSession,
             BridgeError::InvalidRoomKeys => MatrixErrorKind::InvalidRoomKeys,
             BridgeError::UnsupportedVerification => MatrixErrorKind::UnsupportedVerification,
@@ -250,13 +253,15 @@ impl MatrixDevice {
         Ok(self.client().new_recovery_key().await?)
     }
 
+    /// Starts replacing the identity of the account. Nothing changes before `finish_reset`.
     pub async fn reset_identity(&self) -> Answer<MatrixIdentityReset> {
         Ok(MatrixIdentityReset {
             reset: self.client().reset_identity().await?,
         })
     }
 
-    /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key.
+    /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
+    /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on.
     pub async fn finish_reset(&self, reset: MatrixIdentityReset, auth: String) -> Answer<String> {
         let auth = serde_json::from_str(&auth).map_err(invalid)?;
         Ok(self.client().finish_reset(reset.reset, auth).await?)
@@ -426,6 +431,7 @@ impl MatrixDevice {
                     SyncState::Waiting => MatrixSyncState::Waiting,
                     SyncState::Online => MatrixSyncState::Online,
                     SyncState::Offline => MatrixSyncState::Offline,
+                    SyncState::SignedOut => MatrixSyncState::SignedOut,
                 };
                 if sink.add(state).is_err() {
                     return;
@@ -603,6 +609,31 @@ impl MatrixDevice {
         });
         Ok(())
     }
+
+    /// The members of a room whose chat identity is not the one this device knew, now and after every change, until Dart
+    /// stops listening. Nothing can be sent there while there is one.
+    pub async fn identity_changes(
+        &self,
+        room_id: String,
+        sink: StreamSink<Vec<String>>,
+    ) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let mut changes = self.client().identity_changes(&room_id).await?;
+        self.runtime.spawn(async move {
+            while let Some(changed) = changes.next().await {
+                if sink.add(changed).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Accepts the identity a person has now, for every room.
+    pub async fn approve_identity(&self, user_id: String) -> Answer<()> {
+        let user_id = UserId::parse(user_id).map_err(invalid)?;
+        Ok(self.client().approve_identity(&user_id).await?)
+    }
 }
 
 /// A device of the account.
@@ -637,6 +668,8 @@ pub enum MatrixSyncState {
     Online,
     /// The last sync failed; it is tried again.
     Offline,
+    /// This device was signed out. Nothing syncs again.
+    SignedOut,
 }
 
 /// What an app wants to know of each room beside what every Matrix room has.
