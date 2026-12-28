@@ -305,6 +305,11 @@ impl MatrixDevice {
         Ok(self.client().save_draft(&room_id, text).await?)
     }
 
+    /// Removes what the user was writing in every room.
+    pub async fn clear_drafts(&self) -> Answer<()> {
+        Ok(self.client().clear_drafts().await?)
+    }
+
     pub async fn message(&self, room_id: String, event_id: String) -> Answer<MatrixMessage> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         let event_id = EventId::parse(event_id).map_err(invalid)?;

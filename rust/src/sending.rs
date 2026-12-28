@@ -149,6 +149,14 @@ impl BridgeClient {
         room.save_composer_draft(draft, None).await.map_err(sdk)
     }
 
+    /// Removes what the user was writing in every room.
+    pub async fn clear_drafts(&self) -> Result<()> {
+        for room in self.client.rooms() {
+            room.clear_composer_draft(None).await.map_err(sdk)?;
+        }
+        Ok(())
+    }
+
     async fn writable_room(&self, room_id: &RoomId) -> Result<Room> {
         let encryption = self.client.encryption();
         encryption.wait_for_e2ee_initialization_tasks().await;

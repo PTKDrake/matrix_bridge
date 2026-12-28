@@ -177,6 +177,11 @@ async fn messages_wait_for_the_network_and_go_once_in_order() {
     assert_eq!(an.draft(&room_id).await.unwrap(), "đang viết");
     an.save_draft(&room_id, String::new()).await.unwrap();
     assert_eq!(an.draft(&room_id).await.unwrap(), "");
+    an.save_draft(&room_id, "viết nữa".to_owned())
+        .await
+        .unwrap();
+    an.clear_drafts().await.unwrap();
+    assert_eq!(an.draft(&room_id).await.unwrap(), "");
     let an_shown = timeline(&an, &room_id);
     becomes("it is still there", &an_shown, |shown| {
         shown.pending().iter().any(|(body, _)| body == "bảy")

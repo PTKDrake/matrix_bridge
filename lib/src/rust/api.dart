@@ -15,6 +15,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
   Future<bool> cancel({required String roomId, required String transactionId});
 
+  /// Removes what the user was writing in every room.
+  Future<void> clearDrafts();
+
   /// Returns the recovery key.
   Future<String> createIdentity();
 
