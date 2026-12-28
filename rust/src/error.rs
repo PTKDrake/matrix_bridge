@@ -30,7 +30,11 @@ pub enum BridgeError {
     UnsupportedVerification,
     #[error("the verification was cancelled: {0}")]
     VerificationCancelled(String),
-    #[error("the code is not a verification code of this account")]
+    #[error("the other device did not answer in time")]
+    VerificationTimedOut,
+    #[error("another device took the verification")]
+    VerificationTaken,
+    #[error("the code is not one of this verification")]
     InvalidQrCode,
     #[error("the text is not a recovery key")]
     MalformedRecoveryKey,

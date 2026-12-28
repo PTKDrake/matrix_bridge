@@ -143,6 +143,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<List<String>> dco_decode_StreamSink_list_String_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<MatrixRoomsUpdate>
   dco_decode_StreamSink_matrix_rooms_update_Sse(dynamic raw);
 
@@ -191,6 +196,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<MatrixAccountDevice> dco_decode_list_matrix_account_device(dynamic raw);
+
+  @protected
   List<MatrixPendingMessage> dco_decode_list_matrix_pending_message(
     dynamic raw,
   );
@@ -221,6 +229,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<(String, String)> dco_decode_list_record_string_string(dynamic raw);
+
+  @protected
+  MatrixAccountDevice dco_decode_matrix_account_device(dynamic raw);
 
   @protected
   MatrixErrorKind dco_decode_matrix_error_kind(dynamic raw);
@@ -422,6 +433,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<List<String>> sse_decode_StreamSink_list_String_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<MatrixRoomsUpdate>
   sse_decode_StreamSink_matrix_rooms_update_Sse(SseDeserializer deserializer);
 
@@ -480,6 +496,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<MatrixAccountDevice> sse_decode_list_matrix_account_device(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MatrixPendingMessage> sse_decode_list_matrix_pending_message(
     SseDeserializer deserializer,
   );
@@ -522,6 +543,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<(String, String)> sse_decode_list_record_string_string(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixAccountDevice sse_decode_matrix_account_device(
     SseDeserializer deserializer,
   );
 
@@ -771,6 +797,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_list_String_Sse(
+    RustStreamSink<List<String>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_matrix_rooms_update_Sse(
     RustStreamSink<MatrixRoomsUpdate> self,
     SseSerializer serializer,
@@ -840,6 +872,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_matrix_account_device(
+    List<MatrixAccountDevice> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_matrix_pending_message(
     List<MatrixPendingMessage> self,
     SseSerializer serializer,
@@ -893,6 +931,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_record_string_string(
     List<(String, String)> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_account_device(
+    MatrixAccountDevice self,
     SseSerializer serializer,
   );
 

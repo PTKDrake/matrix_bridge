@@ -1,22 +1,29 @@
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client,
+    Client, Error,
     encryption::verification::{
-        QrVerification, QrVerificationData, QrVerificationState, Verification, VerificationRequest,
+        CancelInfo, QrVerification, QrVerificationData, QrVerificationState, VerificationRequest,
         VerificationRequestState,
     },
     ruma::events::key::verification::{
-        VerificationMethod, request::ToDeviceKeyVerificationRequestEvent,
+        VerificationMethod, cancel::CancelCode, request::ToDeviceKeyVerificationRequestEvent,
     },
 };
 use tokio::sync::broadcast;
 
 use crate::{
-    client::BridgeClient,
+    client::{BridgeClient, holds_identity},
     error::{BridgeError, Result, sdk},
 };
+
+/// How often a wait looks at the state again, so a change between reading and waiting is not missed.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Emoji are not offered: one device shows a QR code and the other scans it.
 fn methods() -> Vec<VerificationMethod> {
@@ -27,30 +34,115 @@ fn methods() -> Vec<VerificationMethod> {
     ]
 }
 
+fn names(methods: &[VerificationMethod]) -> Vec<String> {
+    methods
+        .iter()
+        .map(|method| method.as_str().to_owned())
+        .collect()
+}
+
+fn cancelled(info: &CancelInfo) -> BridgeError {
+    match info.cancel_code() {
+        CancelCode::Timeout => BridgeError::VerificationTimedOut,
+        CancelCode::Accepted => BridgeError::VerificationTaken,
+        // The device that shows a code got the secret of another one.
+        CancelCode::KeyMismatch => BridgeError::InvalidQrCode,
+        _ => BridgeError::VerificationCancelled(info.reason().to_owned()),
+    }
+}
+
+/// Waits until a verification is done, or fails when it was cancelled.
+async fn ended(request: &VerificationRequest) -> Result<()> {
+    let mut changes = request.changes();
+    loop {
+        if let Some(info) = request.cancel_info() {
+            return Err(cancelled(&info));
+        }
+        if request.is_done() {
+            return Ok(());
+        }
+        let _ = tokio::time::timeout(LOOK_AGAIN, changes.next()).await;
+    }
+}
+
 /// Another device of the account asks this one to verify it.
 #[derive(Clone)]
 pub struct IncomingVerification {
     pub device_id: String,
+    /// What the other device can do, such as `m.qr_code.scan.v1`.
+    pub methods: Vec<String>,
+    client: Client,
     request: VerificationRequest,
 }
 
 impl IncomingVerification {
+    /// Fails with `IdentityIncomplete` while this device lacks a private key of the identity: it could not sign the
+    /// other one. It asks the devices of the account for the key by itself.
     pub async fn accept(&self) -> Result<VerificationFlow> {
+        if !holds_identity(&self.client).await {
+            return Err(BridgeError::IdentityIncomplete);
+        }
         self.request
             .accept_with_methods(methods())
             .await
             .map_err(sdk)?;
-        Ok(VerificationFlow {
-            request: self.request.clone(),
-        })
+        Ok(VerificationFlow::new(self.request.clone()))
     }
 
     pub async fn decline(&self) -> Result<()> {
         self.request.cancel().await.map_err(sdk)
     }
+
+    /// Waits until the verification is done, or fails when it was cancelled: `VerificationTaken` when another device
+    /// of the account accepted it.
+    pub async fn ended(&self) -> Result<()> {
+        ended(&self.request).await
+    }
+
+    fn is_open(&self) -> bool {
+        matches!(
+            self.request.state(),
+            VerificationRequestState::Requested { .. }
+        )
+    }
 }
 
-pub(crate) fn listen(client: &Client, incoming: broadcast::Sender<IncomingVerification>) {
+/// The requests of other devices, with the last one for who starts listening after it came.
+#[derive(Clone)]
+pub(crate) struct Incoming {
+    sender: broadcast::Sender<IncomingVerification>,
+    last: Arc<Mutex<Option<IncomingVerification>>>,
+}
+
+impl Incoming {
+    pub(crate) fn new() -> Self {
+        Self {
+            sender: broadcast::channel(16).0,
+            last: Arc::default(),
+        }
+    }
+
+    fn tell(&self, request: IncomingVerification) {
+        let mut last = self.last.lock().expect("last request lock");
+        *last = Some(request.clone());
+        // Nobody listening is fine: the app may have no screen for it open.
+        let _ = self.sender.send(request);
+    }
+
+    /// The last request when nobody answered it yet, and those to come.
+    pub(crate) fn listen(
+        &self,
+    ) -> (
+        Option<IncomingVerification>,
+        broadcast::Receiver<IncomingVerification>,
+    ) {
+        let last = self.last.lock().expect("last request lock");
+        let open = last.clone().filter(IncomingVerification::is_open);
+        (open, self.sender.subscribe())
+    }
+}
+
+pub(crate) fn listen(client: &Client, incoming: Incoming) {
     client.add_event_handler(
         move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
             let incoming = incoming.clone();
@@ -63,9 +155,10 @@ pub(crate) fn listen(client: &Client, incoming: broadcast::Sender<IncomingVerifi
                     .get_verification_request(&event.sender, &event.content.transaction_id)
                     .await;
                 if let Some(request) = request {
-                    // Nobody listening is fine: the app may have no screen for it open.
-                    let _ = incoming.send(IncomingVerification {
+                    incoming.tell(IncomingVerification {
                         device_id: event.content.from_device.to_string(),
+                        methods: names(&event.content.methods),
+                        client,
                         request,
                     });
                 }
@@ -100,80 +193,119 @@ impl BridgeClient {
             .await
             .map_err(sdk)?;
         *asked = Some(request.clone());
-        Ok(VerificationFlow { request })
+        Ok(VerificationFlow::new(request))
     }
 }
 
 pub struct VerificationFlow {
     request: VerificationRequest,
+    shown: tokio::sync::Mutex<Option<QrVerification>>,
+    /// Whether this device scanned the code of the other one, which voids the code it shows itself.
+    has_scanned: Arc<AtomicBool>,
 }
 
 impl VerificationFlow {
-    /// Waits until both devices take part, and returns what the other one can do.
-    pub async fn ready(&self) -> Result<Vec<String>> {
-        let mut changes = self.request.changes();
-        let mut state = self.request.state();
-        loop {
-            match state {
-                VerificationRequestState::Ready { their_methods, .. } => {
-                    return Ok(their_methods
-                        .iter()
-                        .map(|method| method.as_str().to_owned())
-                        .collect());
-                }
-                VerificationRequestState::Cancelled(info) => {
-                    return Err(BridgeError::VerificationCancelled(info.reason().to_owned()));
-                }
-                _ => {}
-            }
-            state = changes
-                .next()
-                .await
-                .ok_or_else(|| BridgeError::VerificationCancelled("closed".to_owned()))?;
+    fn new(request: VerificationRequest) -> Self {
+        Self {
+            request,
+            shown: tokio::sync::Mutex::default(),
+            has_scanned: Arc::default(),
         }
     }
 
-    /// The bytes of the QR code this device shows.
-    pub async fn show_qr(&self) -> Result<(Vec<u8>, QrFlow)> {
-        let qr = self
-            .request
-            .generate_qr_code()
-            .await
-            .map_err(sdk)?
-            .ok_or(BridgeError::UnsupportedVerification)?;
-        Ok((qr.to_bytes().map_err(sdk)?, QrFlow { qr }))
+    /// Waits until both devices take part, and returns what the other one can do.
+    pub async fn ready(&self) -> Result<Vec<String>> {
+        let mut changes = self.request.changes();
+        loop {
+            if let Some(info) = self.request.cancel_info() {
+                return Err(cancelled(&info));
+            }
+            // The other device may be further than that already, as when it scanned the code at once.
+            if !matches!(
+                self.request.state(),
+                VerificationRequestState::Created { .. }
+                    | VerificationRequestState::Requested { .. }
+            ) {
+                let methods = self.request.their_supported_methods().unwrap_or_default();
+                return Ok(names(&methods));
+            }
+            let _ = tokio::time::timeout(LOOK_AGAIN, changes.next()).await;
+        }
     }
 
-    /// Takes the bytes of the QR code the other device shows, and tells it the code was scanned.
+    /// The device that takes part, once `ready` returned.
+    pub fn device_id(&self) -> Option<String> {
+        match self.request.state() {
+            VerificationRequestState::Requested {
+                other_device_data, ..
+            }
+            | VerificationRequestState::Ready {
+                other_device_data, ..
+            } => Some(other_device_data.device_id().to_string()),
+            VerificationRequestState::Transitioned { verification } => verification
+                .qr()
+                .map(|qr| qr.other_device().device_id().to_string()),
+            _ => None,
+        }
+    }
+
+    /// The bytes of the QR code this device shows: one for the whole verification, as the SDK ends one that makes a
+    /// second code. For a new code, ask for a new verification.
+    pub async fn show_qr(&self) -> Result<(Vec<u8>, QrFlow)> {
+        let mut shown = self.shown.lock().await;
+        let qr = match shown.clone() {
+            Some(qr) => qr,
+            None => {
+                let made = self.request.generate_qr_code().await.map_err(sdk)?;
+                let qr = made.ok_or(BridgeError::UnsupportedVerification)?;
+                *shown = Some(qr.clone());
+                qr
+            }
+        };
+        Ok((qr.to_bytes().map_err(sdk)?, self.code(qr, true)))
+    }
+
+    /// Takes the bytes of the QR code the other device shows, and tells it the code was scanned. `InvalidQrCode`
+    /// changes nothing, so another code can be scanned.
     pub async fn scan_qr(&self, bytes: &[u8]) -> Result<QrFlow> {
         let data = QrVerificationData::from_bytes(bytes).map_err(|_| BridgeError::InvalidQrCode)?;
         let qr = self
             .request
             .scan_qr_code(data)
             .await
-            .map_err(|_| BridgeError::InvalidQrCode)?
+            .map_err(|error| match error {
+                Error::QrCodeScanError(_) => BridgeError::InvalidQrCode,
+                error => sdk(error),
+            })?
             .ok_or(BridgeError::UnsupportedVerification)?;
-        qr.confirm().await.map_err(sdk)?;
-        Ok(QrFlow { qr })
+        self.has_scanned.store(true, Ordering::SeqCst);
+        Ok(self.code(qr, false))
+    }
+
+    fn code(&self, qr: QrVerification, is_shown: bool) -> QrFlow {
+        QrFlow {
+            qr,
+            request: self.request.clone(),
+            is_shown,
+            has_scanned: self.has_scanned.clone(),
+        }
     }
 
     pub async fn cancel(&self) -> Result<()> {
         self.request.cancel().await.map_err(sdk)
     }
 
-    /// The QR flow the other device started, for a device that shows no code.
-    pub fn transitioned(&self) -> Option<QrFlow> {
-        match self.request.state() {
-            VerificationRequestState::Transitioned {
-                verification: Verification::QrV1(qr),
-            } => Some(QrFlow { qr }),
-            _ => None,
-        }
+    /// Waits until the verification is done, or fails when either device cancelled it.
+    pub async fn ended(&self) -> Result<()> {
+        ended(&self.request).await
     }
 }
 
 pub struct QrFlow {
     qr: QrVerification,
+    request: VerificationRequest,
+    is_shown: bool,
+    has_scanned: Arc<AtomicBool>,
 }
 
 impl QrFlow {
@@ -183,8 +315,13 @@ impl QrFlow {
             .await
     }
 
+    /// Ends the verification when the other device cannot be told, as it cannot be told twice.
     pub async fn confirm(&self) -> Result<()> {
-        self.qr.confirm().await.map_err(sdk)
+        if let Err(error) = self.qr.confirm().await {
+            let _ = self.request.cancel().await;
+            return Err(sdk(error));
+        }
+        Ok(())
     }
 
     pub async fn done(&self) -> Result<()> {
@@ -200,10 +337,18 @@ impl QrFlow {
                 return Ok(());
             }
             if let QrVerificationState::Cancelled(info) = state {
-                return Err(BridgeError::VerificationCancelled(info.reason().to_owned()));
+                return Err(cancelled(&info));
             }
-            // The state is read again after a while, so a change between reading and waiting is not missed.
-            let _ = tokio::time::timeout(Duration::from_secs(1), changes.next()).await;
+            // The SDK does not tell a code whose place another one took.
+            if let Some(info) = self.request.cancel_info() {
+                return Err(cancelled(&info));
+            }
+            if self.is_shown && self.has_scanned.load(Ordering::SeqCst) {
+                return Err(BridgeError::VerificationCancelled(
+                    "this device scanned the other code instead".to_owned(),
+                ));
+            }
+            let _ = tokio::time::timeout(LOOK_AGAIN, changes.next()).await;
         }
     }
 }

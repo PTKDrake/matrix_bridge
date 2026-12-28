@@ -14,6 +14,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [dependencies]
 matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "bundled-sqlite", "qrcode", "rustls-aws-lc-rs"] }
 matrix-sdk-base = { version = "=0.20.0", default-features = false, features = ["e2e-encryption"] }
+matrix-sdk-sqlite = { version = "=0.20.0", default-features = false, features = ["crypto-store"] }
 flutter_rust_bridge = "=2.13.0"
 futures-util = "0.3"
 rand = "0.8"

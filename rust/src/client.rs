@@ -36,9 +36,10 @@ use tokio::{
 };
 
 use crate::{
+    devices::keep_asking_for_secrets,
     error::{BridgeError, Result, sdk},
     sending::keep_sending,
-    verification::{IncomingVerification, listen},
+    verification::{Incoming, IncomingVerification, listen},
 };
 
 /// In the store: whether this device finished the identity it last made, replaced or recovered.
@@ -94,17 +95,19 @@ pub enum SyncState {
 
 pub struct BridgeClient {
     pub(crate) client: Client,
-    incoming: broadcast::Sender<IncomingVerification>,
+    incoming: Incoming,
     /// The verification this device last asked for.
     pub(crate) asked: tokio::sync::Mutex<Option<VerificationRequest>>,
     pub(crate) signed: broadcast::Sender<crate::history::SignedToDevice>,
     /// Holds the stores, and the brief files `import_room_keys` needs.
     pub(crate) store_path: PathBuf,
+    store_key: String,
     sync: std::sync::Mutex<Option<JoinHandle<()>>>,
     sync_state: watch::Sender<SyncState>,
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
     pub(crate) timelines: std::sync::Mutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
     sending: std::sync::Mutex<Option<JoinHandle<()>>>,
+    secrets: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl BridgeClient {
@@ -133,7 +136,7 @@ impl BridgeClient {
             .build()
             .await
             .map_err(sdk)?;
-        let (incoming, _) = broadcast::channel(16);
+        let incoming = Incoming::new();
         listen(&client, incoming.clone());
         let (signed, _) = broadcast::channel(64);
         crate::history::listen(&client, signed.clone());
@@ -144,11 +147,13 @@ impl BridgeClient {
             asked: tokio::sync::Mutex::default(),
             signed,
             store_path: config.store_path,
+            store_key: config.store_key,
             sync: std::sync::Mutex::new(None),
             sync_state: watch::Sender::new(SyncState::Waiting),
             rooms: std::sync::Mutex::new(None),
             timelines: std::sync::Mutex::default(),
             sending: std::sync::Mutex::new(None),
+            secrets: std::sync::Mutex::new(None),
         })
     }
 
@@ -180,6 +185,12 @@ impl BridgeClient {
             .map_err(sdk)?;
         *self.sending.lock().expect("sending lock") = Some(tokio::spawn(keep_sending(
             self.client.clone(),
+            self.sync_state(),
+        )));
+        *self.secrets.lock().expect("secrets lock") = Some(tokio::spawn(keep_asking_for_secrets(
+            self.client.clone(),
+            self.store_path.clone(),
+            self.store_key.clone(),
             self.sync_state(),
         )));
         Ok(())
@@ -340,11 +351,7 @@ impl BridgeClient {
 
     /// Whether this device has all private keys of the identity.
     async fn holds_identity(&self) -> bool {
-        self.client
-            .encryption()
-            .cross_signing_status()
-            .await
-            .is_some_and(|status| status.is_complete())
+        holds_identity(&self.client).await
     }
 
     /// Creates the chat identity, secret storage and key backup of an account that has none, and returns the
@@ -578,9 +585,15 @@ impl BridgeClient {
             .collect()
     }
 
-    /// Verification requests from other devices of the account.
-    pub fn incoming_verifications(&self) -> broadcast::Receiver<IncomingVerification> {
-        self.incoming.subscribe()
+    /// Verification requests from other devices of the account: the last one when nobody answered it yet, and those to
+    /// come.
+    pub fn incoming_verifications(
+        &self,
+    ) -> (
+        Option<IncomingVerification>,
+        broadcast::Receiver<IncomingVerification>,
+    ) {
+        self.incoming.listen()
     }
 
     /// The client of the SDK, for what this library does not cover.
@@ -597,12 +610,21 @@ impl Drop for BridgeClient {
         for task in self.timelines.lock().expect("timelines lock").values() {
             task.abort();
         }
-        for task in [&self.sync, &self.sending] {
+        for task in [&self.sync, &self.sending, &self.secrets] {
             if let Some(task) = task.lock().expect("task lock").take() {
                 task.abort();
             }
         }
     }
+}
+
+/// Whether this device has all private keys of the identity of its account.
+pub(crate) async fn holds_identity(client: &Client) -> bool {
+    client
+        .encryption()
+        .cross_signing_status()
+        .await
+        .is_some_and(|status| status.is_complete())
 }
 
 pub struct IdentityReset {
