@@ -416,7 +416,12 @@ async fn the_web_reads_the_first_message_of_the_app() {
             app.sdk().user_id().unwrap().server_name()
         ));
         let room = app
-            .open_direct_room(&user_id.unwrap(), &format!("dm_an_{user}"), &json!({}))
+            .open_direct_room(
+                &user_id.unwrap(),
+                &format!("dm_an_{user}"),
+                &json!({}),
+                false,
+            )
             .await
             .unwrap();
         let first = app.send_text(&room, "chào").await.unwrap();

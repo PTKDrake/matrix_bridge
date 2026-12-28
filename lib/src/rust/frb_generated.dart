@@ -171,6 +171,7 @@ abstract class RustLibApi extends BaseApi {
     required String userId,
     required String aliasName,
     required String powerLevels,
+    required bool inviteAgain,
   });
 
   Future<void> crateApiMatrixDeviceRecover({
@@ -1030,6 +1031,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String userId,
     required String aliasName,
     required String powerLevels,
+    required bool inviteAgain,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1042,6 +1044,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(userId, serializer);
           sse_encode_String(aliasName, serializer);
           sse_encode_String(powerLevels, serializer);
+          sse_encode_bool(inviteAgain, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1054,7 +1057,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_matrix_exception,
         ),
         constMeta: kCrateApiMatrixDeviceOpenDirectRoomConstMeta,
-        argValues: [that, userId, aliasName, powerLevels],
+        argValues: [that, userId, aliasName, powerLevels, inviteAgain],
         apiImpl: this,
       ),
     );
@@ -1063,7 +1066,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiMatrixDeviceOpenDirectRoomConstMeta =>
       const TaskConstMeta(
         debugName: "MatrixDevice_open_direct_room",
-        argNames: ["that", "userId", "aliasName", "powerLevels"],
+        argNames: ["that", "userId", "aliasName", "powerLevels", "inviteAgain"],
       );
 
   @override
@@ -4682,15 +4685,20 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   /// Opens the encrypted room of the user and `user_id` that has the alias `#alias_name` on this homeserver, and
   /// creates it when there is none, with `power_levels`, JSON, over the default ones. Two devices that do this at once
   /// get one room, and after an error it can be called again. A message sent once it answers reaches both.
+  ///
+  /// `InvalidDirectRoom`: others are in the room, or could enter it. `PeerNotInRoom`: the other person left, and
+  /// `invite_again` was not asked. `NotJoined`: the user left, and only the other person can invite them again.
   Future<String> openDirectRoom({
     required String userId,
     required String aliasName,
     required String powerLevels,
+    required bool inviteAgain,
   }) => RustLib.instance.api.crateApiMatrixDeviceOpenDirectRoom(
     that: this,
     userId: userId,
     aliasName: aliasName,
     powerLevels: powerLevels,
+    inviteAgain: inviteAgain,
   );
 
   Future<void> recover({required String recoveryKey}) => RustLib.instance.api

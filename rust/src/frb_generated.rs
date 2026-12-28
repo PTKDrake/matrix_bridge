@@ -1084,6 +1084,7 @@ fn wire__crate__api__MatrixDevice_open_direct_room_impl(
             let api_user_id = <String>::sse_decode(&mut deserializer);
             let api_alias_name = <String>::sse_decode(&mut deserializer);
             let api_power_levels = <String>::sse_decode(&mut deserializer);
+            let api_invite_again = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::MatrixException>(
@@ -1110,6 +1111,7 @@ fn wire__crate__api__MatrixDevice_open_direct_room_impl(
                             api_user_id,
                             api_alias_name,
                             api_power_levels,
+                            api_invite_again,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -3277,16 +3279,19 @@ impl SseDecode for crate::api::MatrixErrorKind {
             4 => crate::api::MatrixErrorKind::RoomNotEncrypted,
             5 => crate::api::MatrixErrorKind::NeverEncrypted,
             6 => crate::api::MatrixErrorKind::UnknownRoom,
-            7 => crate::api::MatrixErrorKind::NotJoined,
-            8 => crate::api::MatrixErrorKind::InvalidRoomKeys,
-            9 => crate::api::MatrixErrorKind::OtherSession,
-            10 => crate::api::MatrixErrorKind::UnsupportedVerification,
-            11 => crate::api::MatrixErrorKind::VerificationCancelled,
-            12 => crate::api::MatrixErrorKind::InvalidQrCode,
-            13 => crate::api::MatrixErrorKind::MalformedRecoveryKey,
-            14 => crate::api::MatrixErrorKind::WrongRecoveryKey,
-            15 => crate::api::MatrixErrorKind::UnsupportedAuth,
-            16 => crate::api::MatrixErrorKind::Other,
+            7 => crate::api::MatrixErrorKind::InvalidDirectRoom,
+            8 => crate::api::MatrixErrorKind::PeerNotInRoom,
+            9 => crate::api::MatrixErrorKind::SyncTimeout,
+            10 => crate::api::MatrixErrorKind::NotJoined,
+            11 => crate::api::MatrixErrorKind::InvalidRoomKeys,
+            12 => crate::api::MatrixErrorKind::OtherSession,
+            13 => crate::api::MatrixErrorKind::UnsupportedVerification,
+            14 => crate::api::MatrixErrorKind::VerificationCancelled,
+            15 => crate::api::MatrixErrorKind::InvalidQrCode,
+            16 => crate::api::MatrixErrorKind::MalformedRecoveryKey,
+            17 => crate::api::MatrixErrorKind::WrongRecoveryKey,
+            18 => crate::api::MatrixErrorKind::UnsupportedAuth,
+            19 => crate::api::MatrixErrorKind::Other,
             _ => unreachable!("Invalid variant for MatrixErrorKind: {}", inner),
         };
     }
@@ -3904,16 +3909,19 @@ impl flutter_rust_bridge::IntoDart for crate::api::MatrixErrorKind {
             Self::RoomNotEncrypted => 4.into_dart(),
             Self::NeverEncrypted => 5.into_dart(),
             Self::UnknownRoom => 6.into_dart(),
-            Self::NotJoined => 7.into_dart(),
-            Self::InvalidRoomKeys => 8.into_dart(),
-            Self::OtherSession => 9.into_dart(),
-            Self::UnsupportedVerification => 10.into_dart(),
-            Self::VerificationCancelled => 11.into_dart(),
-            Self::InvalidQrCode => 12.into_dart(),
-            Self::MalformedRecoveryKey => 13.into_dart(),
-            Self::WrongRecoveryKey => 14.into_dart(),
-            Self::UnsupportedAuth => 15.into_dart(),
-            Self::Other => 16.into_dart(),
+            Self::InvalidDirectRoom => 7.into_dart(),
+            Self::PeerNotInRoom => 8.into_dart(),
+            Self::SyncTimeout => 9.into_dart(),
+            Self::NotJoined => 10.into_dart(),
+            Self::InvalidRoomKeys => 11.into_dart(),
+            Self::OtherSession => 12.into_dart(),
+            Self::UnsupportedVerification => 13.into_dart(),
+            Self::VerificationCancelled => 14.into_dart(),
+            Self::InvalidQrCode => 15.into_dart(),
+            Self::MalformedRecoveryKey => 16.into_dart(),
+            Self::WrongRecoveryKey => 17.into_dart(),
+            Self::UnsupportedAuth => 18.into_dart(),
+            Self::Other => 19.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -4619,16 +4627,19 @@ impl SseEncode for crate::api::MatrixErrorKind {
                 crate::api::MatrixErrorKind::RoomNotEncrypted => 4,
                 crate::api::MatrixErrorKind::NeverEncrypted => 5,
                 crate::api::MatrixErrorKind::UnknownRoom => 6,
-                crate::api::MatrixErrorKind::NotJoined => 7,
-                crate::api::MatrixErrorKind::InvalidRoomKeys => 8,
-                crate::api::MatrixErrorKind::OtherSession => 9,
-                crate::api::MatrixErrorKind::UnsupportedVerification => 10,
-                crate::api::MatrixErrorKind::VerificationCancelled => 11,
-                crate::api::MatrixErrorKind::InvalidQrCode => 12,
-                crate::api::MatrixErrorKind::MalformedRecoveryKey => 13,
-                crate::api::MatrixErrorKind::WrongRecoveryKey => 14,
-                crate::api::MatrixErrorKind::UnsupportedAuth => 15,
-                crate::api::MatrixErrorKind::Other => 16,
+                crate::api::MatrixErrorKind::InvalidDirectRoom => 7,
+                crate::api::MatrixErrorKind::PeerNotInRoom => 8,
+                crate::api::MatrixErrorKind::SyncTimeout => 9,
+                crate::api::MatrixErrorKind::NotJoined => 10,
+                crate::api::MatrixErrorKind::InvalidRoomKeys => 11,
+                crate::api::MatrixErrorKind::OtherSession => 12,
+                crate::api::MatrixErrorKind::UnsupportedVerification => 13,
+                crate::api::MatrixErrorKind::VerificationCancelled => 14,
+                crate::api::MatrixErrorKind::InvalidQrCode => 15,
+                crate::api::MatrixErrorKind::MalformedRecoveryKey => 16,
+                crate::api::MatrixErrorKind::WrongRecoveryKey => 17,
+                crate::api::MatrixErrorKind::UnsupportedAuth => 18,
+                crate::api::MatrixErrorKind::Other => 19,
                 _ => {
                     unimplemented!("");
                 }

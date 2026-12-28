@@ -83,10 +83,14 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Opens the encrypted room of the user and `user_id` that has the alias `#alias_name` on this homeserver, and
   /// creates it when there is none, with `power_levels`, JSON, over the default ones. Two devices that do this at once
   /// get one room, and after an error it can be called again. A message sent once it answers reaches both.
+  ///
+  /// `InvalidDirectRoom`: others are in the room, or could enter it. `PeerNotInRoom`: the other person left, and
+  /// `invite_again` was not asked. `NotJoined`: the user left, and only the other person can invite them again.
   Future<String> openDirectRoom({
     required String userId,
     required String aliasName,
     required String powerLevels,
+    required bool inviteAgain,
   });
 
   Future<void> recover({required String recoveryKey});
@@ -208,6 +212,15 @@ enum MatrixErrorKind {
   /// The type of the event is one that is always sent in clear.
   neverEncrypted,
   unknownRoom,
+
+  /// The room with the alias of two people has others in it, or can be entered by anyone.
+  invalidDirectRoom,
+
+  /// The other person of a direct room left it.
+  peerNotInRoom,
+
+  /// The device is offline, or the homeserver is slow.
+  syncTimeout,
   notJoined,
   invalidRoomKeys,
   otherSession,
