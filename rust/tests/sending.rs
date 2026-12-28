@@ -119,8 +119,9 @@ async fn messages_wait_for_the_network_and_go_once_in_order() {
     let session = server.session("an", "AN1").await;
     let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
 
+    let mut sent = Vec::new();
     for text in ["một", "hai", "ba"] {
-        send(&an, &room_id, text).await;
+        sent.push(Some(send(&an, &room_id, text).await));
     }
     for shown in [&an_shown, &binh_shown] {
         becomes("they arrive", shown, |shown| {
@@ -129,6 +130,14 @@ async fn messages_wait_for_the_network_and_go_once_in_order() {
         .await;
     }
     assert_steady(&*an_shown.lock().await, &["một", "hai", "ba"]);
+    let kept: Vec<_> = {
+        let shown = an_shown.lock().await;
+        let texts = shown.items.iter().filter(
+            |item| matches!(&item.message, Some(Message::Content(event)) if body(event).is_some()),
+        );
+        texts.map(|item| item.transaction_id.clone()).collect()
+    };
+    assert_eq!(kept, sent);
     let last = an_shown.lock().await.items.last().unwrap().event_id.clone();
     reads(&binh, &room_id, &last, "ba").await;
 
@@ -158,10 +167,16 @@ async fn messages_wait_for_the_network_and_go_once_in_order() {
     // The app is closed while a message waits, and opened again still offline.
     server.stop();
     send(&an, &room_id, "bảy").await;
+    an.save_draft(&room_id, "đang viết".to_owned())
+        .await
+        .unwrap();
     drop(an);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let an = server.open("AN1", "store key").await.unwrap();
     an.restore(session).await.unwrap();
+    assert_eq!(an.draft(&room_id).await.unwrap(), "đang viết");
+    an.save_draft(&room_id, String::new()).await.unwrap();
+    assert_eq!(an.draft(&room_id).await.unwrap(), "");
     let an_shown = timeline(&an, &room_id);
     becomes("it is still there", &an_shown, |shown| {
         shown.pending().iter().any(|(body, _)| body == "bảy")

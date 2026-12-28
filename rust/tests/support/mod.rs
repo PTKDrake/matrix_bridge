@@ -91,6 +91,7 @@ require_exp = true
     }
 
     /// After `stop`, as when the network is back.
+    #[allow(dead_code)] // Every test file has a copy of this module, and only one goes offline.
     pub async fn start_again(&mut self) {
         let binary = std::env::var("TUWUNEL_BIN").unwrap();
         self.process = run(&binary, &self.data.path().join("tuwunel.toml"));

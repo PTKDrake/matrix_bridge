@@ -57,6 +57,8 @@ pub struct TimelineUpdate {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineItem {
     pub event_id: String,
+    /// The one it had as a pending message of this timeline.
+    pub transaction_id: Option<String>,
     pub sender: String,
     /// In milliseconds, as every time here.
     pub sent_at: u64,
@@ -255,7 +257,11 @@ async fn current(
         was_cut = !has(&events, &oldest.event_id);
     }
     let pending = outbox.beside(&events).await?;
-    Ok((read(client, room, events).await?, pending, was_cut))
+    let mut items = read(client, room, events).await?;
+    for item in &mut items {
+        item.transaction_id = outbox.transaction_id(&item.event_id);
+    }
+    Ok((items, pending, was_cut))
 }
 
 fn is_closed<T>(update: &std::result::Result<T, RecvError>) -> bool {
@@ -416,6 +422,7 @@ fn item(event: &TimelineEvent, event_id: &EventId, sender: String, sent_at: u64)
         taken_back.is_none() || matches!(&message, Message::Content(event) if is_state(event));
     TimelineItem {
         event_id: event_id.to_string(),
+        transaction_id: None,
         sender,
         sent_at,
         message: is_kept.then_some(message),
@@ -491,6 +498,7 @@ mod tests {
         ids.chars()
             .map(|id| TimelineItem {
                 event_id: id.to_string(),
+                transaction_id: None,
                 sender: String::new(),
                 sent_at: 0,
                 message: None,

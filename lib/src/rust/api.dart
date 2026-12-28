@@ -18,6 +18,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Returns the recovery key.
   Future<String> createIdentity();
 
+  /// What the user was writing in a room, from the encrypted store; empty when that is nothing.
+  Future<String> draft({required String roomId});
+
   /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key.
   Future<String> finishReset({
     required MatrixIdentityReset reset,
@@ -99,6 +102,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// a new one ends the one before.
   Stream<MatrixRoomsUpdate> rooms({required MatrixRoomsRequest request});
 
+  /// Keeps what the user is writing in a room; an empty text removes it.
+  Future<void> saveDraft({required String roomId, required String text});
+
   /// Queues a message, its `content` as JSON, and returns its transaction ID. The timeline of the room tells what
   /// becomes of it. It needs no network, and waits in the store for it, also while the app is closed.
   Future<String> send({
@@ -138,7 +144,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   Future<MatrixTrust> trust();
 
-  /// Tells the others that the user types, for a few seconds: say it again while they do.
+  /// Tells the others that the user types, for 30 seconds: say it again before then while they do.
   Future<void> typing({required String roomId, required bool isTyping});
 }
 
@@ -630,6 +636,9 @@ class MatrixTakenBack {
 /// An event of the room, oldest first. Edits and reactions are part of what they are about, not items.
 class MatrixTimelineItem {
   final String eventId;
+
+  /// The one it had as a pending message of this timeline.
+  final String? transactionId;
   final String sender;
   final PlatformInt64 sentAt;
 
@@ -649,6 +658,7 @@ class MatrixTimelineItem {
 
   const MatrixTimelineItem({
     required this.eventId,
+    this.transactionId,
     required this.sender,
     required this.sentAt,
     this.message,
@@ -662,6 +672,7 @@ class MatrixTimelineItem {
   @override
   int get hashCode =>
       eventId.hashCode ^
+      transactionId.hashCode ^
       sender.hashCode ^
       sentAt.hashCode ^
       message.hashCode ^
@@ -677,6 +688,7 @@ class MatrixTimelineItem {
       other is MatrixTimelineItem &&
           runtimeType == other.runtimeType &&
           eventId == other.eventId &&
+          transactionId == other.transactionId &&
           sender == other.sender &&
           sentAt == other.sentAt &&
           message == other.message &&

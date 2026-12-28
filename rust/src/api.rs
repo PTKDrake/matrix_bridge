@@ -287,10 +287,22 @@ impl MatrixDevice {
         Ok(self.client().cancel(&room_id, &transaction_id).await?)
     }
 
-    /// Tells the others that the user types, for a few seconds: say it again while they do.
+    /// Tells the others that the user types, for 30 seconds: say it again before then while they do.
     pub async fn typing(&self, room_id: String, is_typing: bool) -> Answer<()> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         Ok(self.client().typing(&room_id, is_typing).await?)
+    }
+
+    /// What the user was writing in a room, from the encrypted store; empty when that is nothing.
+    pub async fn draft(&self, room_id: String) -> Answer<String> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().draft(&room_id).await?)
+    }
+
+    /// Keeps what the user is writing in a room; an empty text removes it.
+    pub async fn save_draft(&self, room_id: String, text: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().save_draft(&room_id, text).await?)
     }
 
     pub async fn message(&self, room_id: String, event_id: String) -> Answer<MatrixMessage> {
@@ -645,6 +657,8 @@ pub struct MatrixTimelineUpdate {
 #[derive(Debug, Clone)]
 pub struct MatrixTimelineItem {
     pub event_id: String,
+    /// The one it had as a pending message of this timeline.
+    pub transaction_id: Option<String>,
     pub sender: String,
     pub sent_at: i64,
     /// The event with its last edit applied; none for a message taken back. A state event stays, with what is left of it.
@@ -730,6 +744,7 @@ impl From<TimelineItem> for MatrixTimelineItem {
     fn from(item: TimelineItem) -> Self {
         Self {
             event_id: item.event_id,
+            transaction_id: item.transaction_id,
             sender: item.sender,
             sent_at: item.sent_at.cast_signed(),
             message: item.message.map(shown),

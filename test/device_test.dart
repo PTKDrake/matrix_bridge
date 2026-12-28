@@ -387,6 +387,7 @@ require_exp = true
     );
     await isSent.future.timeout(const Duration(seconds: 20));
     expect(updates.last.pending, isEmpty);
+    expect(updates.last.items.last.transactionId, id);
     for (final message in updates.expand((update) => update.pending)) {
       expect(message.transactionId, id);
       expect(message.state, MatrixPendingState.sending);
@@ -396,6 +397,8 @@ require_exp = true
       });
     }
     expect(await khanh.cancel(roomId: roomId, transactionId: id), false);
+    await khanh.saveDraft(roomId: roomId, text: 'Đang viết');
+    expect(await khanh.draft(roomId: roomId), 'Đang viết');
     unawaited(timeline.cancel());
     khanh.dispose();
   });

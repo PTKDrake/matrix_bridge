@@ -6,10 +6,13 @@ use std::{
 };
 
 use matrix_sdk::{
-    Client, Room, RoomState,
+    Client, ComposerDraft, ComposerDraftType, Room, RoomState,
     attachment::AttachmentConfig,
     deserialized_responses::TimelineEvent,
-    ruma::{RoomId, events::AnyMessageLikeEventContent, serde::Raw},
+    ruma::{
+        RoomId, api::client::typing::create_typing_event::v3 as typing,
+        events::AnyMessageLikeEventContent, serde::Raw,
+    },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendHandle},
 };
 use serde_json::{Value, json};
@@ -25,6 +28,8 @@ use crate::{
 
 /// How long a room waits after the homeserver could not be reached, once the device is online.
 const RETRY_DELAY: Duration = Duration::from_secs(3);
+/// How long the homeserver shows a user as typing.
+const TYPING_TIME: Duration = Duration::from_secs(30);
 
 /// A message of this device that the room does not have yet.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,12 +110,43 @@ impl BridgeClient {
         }
     }
 
-    /// Tells the others that the user types, for a few seconds: say it again while they do.
+    /// Tells the others that the user types, for 30 seconds: say it again before then while they do.
     pub async fn typing(&self, room_id: &RoomId, is_typing: bool) -> Result<()> {
-        self.room(room_id)?
-            .typing_notice(is_typing)
+        let room = self.room(room_id)?;
+        let state = if is_typing {
+            typing::Typing::Yes(typing::TypingInfo::new(TYPING_TIME))
+        } else {
+            typing::Typing::No
+        };
+        let request =
+            typing::Request::new(room.own_user_id().to_owned(), room_id.to_owned(), state);
+        self.client.send(request).await.map_err(sdk)?;
+        Ok(())
+    }
+
+    /// What the user was writing in a room, from the encrypted store.
+    pub async fn draft(&self, room_id: &RoomId) -> Result<String> {
+        let draft = self
+            .room(room_id)?
+            .load_composer_draft(None)
             .await
-            .map_err(sdk)
+            .map_err(sdk)?;
+        Ok(draft.map(|draft| draft.plain_text).unwrap_or_default())
+    }
+
+    /// Keeps what the user is writing in a room; an empty text removes it.
+    pub async fn save_draft(&self, room_id: &RoomId, text: String) -> Result<()> {
+        let room = self.room(room_id)?;
+        if text.is_empty() {
+            return room.clear_composer_draft(None).await.map_err(sdk);
+        }
+        let draft = ComposerDraft {
+            plain_text: text,
+            html_text: None,
+            draft_type: ComposerDraftType::NewMessage,
+            attachments: Vec::new(),
+        };
+        room.save_composer_draft(draft, None).await.map_err(sdk)
     }
 
     async fn writable_room(&self, room_id: &RoomId) -> Result<Room> {
@@ -172,6 +208,7 @@ pub(crate) struct Outbox {
     room: Room,
     updates: Receiver<RoomSendQueueUpdate>,
     pending: Vec<PendingMessage>,
+    /// The transaction IDs of the events it sent.
     sent: HashMap<String, String>,
     cancelled: HashSet<String>,
 }
@@ -201,7 +238,7 @@ impl Outbox {
                 event_id,
             }) => {
                 self.sent
-                    .insert(transaction_id.to_string(), event_id.to_string());
+                    .insert(event_id.to_string(), transaction_id.to_string());
             }
             Ok(RoomSendQueueUpdate::CancelledLocalEvent { transaction_id }) => {
                 self.cancelled.insert(transaction_id.to_string());
@@ -238,35 +275,30 @@ impl Outbox {
             .collect();
         all.extend(queued);
         if !all.is_empty() {
-            let arrived = arrived(events);
-            all.retain(|message| {
-                let id = &message.transaction_id;
-                !arrived.contains(id) && !self.sent.get(id).is_some_and(|id| arrived.contains(id))
-            });
+            // An event may come before the queue tells that it was sent.
+            self.sent.extend(events.iter().filter_map(sent_as));
+            let arrived: HashSet<_> = events
+                .iter()
+                .filter_map(|event| self.sent.get(event.event_id()?.as_str()))
+                .collect();
+            all.retain(|message| !arrived.contains(&message.transaction_id));
         }
-        self.sent
-            .retain(|id, _| all.iter().any(|message| message.transaction_id == *id));
         self.cancelled.clear();
         self.pending.clone_from(&all);
         Ok(all)
     }
+
+    /// What an event was as a pending message, for one that was since the timeline opened.
+    pub(crate) fn transaction_id(&self, event_id: &str) -> Option<String> {
+        self.sent.get(event_id).cloned()
+    }
 }
 
-/// The IDs of events, and the transaction IDs of those this device sent.
-fn arrived(events: &[TimelineEvent]) -> HashSet<String> {
-    events
-        .iter()
-        .flat_map(|event| {
-            let transaction_id = event
-                .raw()
-                .get_field::<Value>("unsigned")
-                .ok()
-                .flatten()
-                .and_then(|unsigned| Some(unsigned.get("transaction_id")?.as_str()?.to_owned()));
-            [event.event_id().map(ToString::to_string), transaction_id]
-        })
-        .flatten()
-        .collect()
+/// The ID of an event and its transaction ID, when this device sent it.
+fn sent_as(event: &TimelineEvent) -> Option<(String, String)> {
+    let unsigned: Value = event.raw().get_field("unsigned").ok()??;
+    let transaction_id = unsigned.get("transaction_id")?.as_str()?;
+    Some((event.event_id()?.to_string(), transaction_id.to_owned()))
 }
 
 fn pending(echoes: Vec<LocalEcho>, is_enabled: bool) -> Vec<PendingMessage> {
