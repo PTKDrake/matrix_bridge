@@ -269,17 +269,23 @@ impl BridgeClient {
     /// key of secret storage is the last thing `create_identity` writes, and only the device that creates an identity
     /// has its keys before that.
     async fn is_identity_unfinished(&self) -> Result<bool> {
-        let encryption = self.client.encryption();
-        let holds_keys = encryption
-            .cross_signing_status()
-            .await
-            .is_some_and(|status| status.is_complete());
-        Ok(holds_keys
-            && !encryption
+        Ok(self.holds_identity().await
+            && !self
+                .client
+                .encryption()
                 .secret_storage()
                 .is_enabled()
                 .await
                 .map_err(sdk)?)
+    }
+
+    /// Whether this device has all private keys of the identity.
+    async fn holds_identity(&self) -> bool {
+        self.client
+            .encryption()
+            .cross_signing_status()
+            .await
+            .is_some_and(|status| status.is_complete())
     }
 
     /// Creates the chat identity, secret storage and key backup of an account that has none, and returns the
@@ -312,17 +318,21 @@ impl BridgeClient {
         query.device_keys.insert(user_id.to_owned(), Vec::new());
         let answer = self.client.send(query).await.map_err(sdk)?;
         if !answer.master_keys.contains_key(user_id) {
-            let Err(error) = encryption.bootstrap_cross_signing(None).await else {
-                return Ok(());
-            };
-            // Another device may have been first; asking again makes the SDK drop the keys of the identity that lost.
-            return match self.trust().await {
-                Ok(DeviceTrust::Unverified) => Err(BridgeError::IdentityExists),
-                _ => Err(sdk(error)),
+            let result = encryption.bootstrap_cross_signing(None).await;
+            // Another device may have been first, and the homeserver can still have taken both identities; asking again
+            // makes the SDK drop the keys of the one that lost.
+            let trust = self.trust().await;
+            return match result {
+                _ if matches!(trust, Ok(DeviceTrust::Unverified)) => {
+                    Err(BridgeError::IdentityExists)
+                }
+                Ok(()) if !self.holds_identity().await => Err(BridgeError::IdentityExists),
+                result => result.map_err(sdk),
             };
         }
-        // It may be the identity of a device that came first since `trust` was asked.
-        if self.trust().await? != DeviceTrust::NoIdentity {
+        // It may be the identity of a device that came first since `trust` was asked. The homeserver can show its keys
+        // one by one, so `trust` may not see it yet: only the device that made an identity holds its private keys.
+        if !self.holds_identity().await || self.trust().await? != DeviceTrust::NoIdentity {
             return Err(BridgeError::IdentityExists);
         }
         match encryption.get_own_device().await.map_err(sdk)? {
@@ -336,14 +346,10 @@ impl BridgeClient {
     /// Makes a recovery key and checks that it opens the identity: a key that does not would lose the history
     /// of whoever keeps it.
     async fn enable_recovery(&self) -> Result<String> {
-        let encryption = self.client.encryption();
-        let complete = encryption
-            .cross_signing_status()
-            .await
-            .is_some_and(|status| status.is_complete());
-        if !complete {
+        if !self.holds_identity().await {
             return Err(BridgeError::IdentityIncomplete);
         }
+        let encryption = self.client.encryption();
         let key = encryption
             .recovery()
             .enable()
