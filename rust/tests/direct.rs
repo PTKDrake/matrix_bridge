@@ -9,7 +9,15 @@ use matrix_bridge::{
         ruma::{
             OwnedRoomId, RoomAliasId, RoomId,
             api::client::room::create_room::v3::{Request as CreateRoom, RoomPreset},
-            events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
+            events::{
+                InitialStateEvent,
+                room::{
+                    encryption::RoomEncryptionEventContent,
+                    history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
+                    join_rules::{JoinRule, RoomJoinRulesEventContent},
+                },
+            },
+            int,
             serde::Raw,
         },
     },
@@ -93,6 +101,15 @@ async fn sees(client: &BridgeClient, room_id: &RoomId, people: usize) {
         let room = client.sdk().get_room(room_id).unwrap();
         let members = room.members_no_sync(RoomMemberships::ACTIVE).await;
         members.unwrap().len() == people
+    })
+    .await;
+}
+
+async fn has_power(client: &BridgeClient, other: &BridgeClient, room_id: &RoomId) {
+    let other = other.sdk().user_id().unwrap().as_str();
+    eventually("the other person has the power", || async {
+        let levels = client.room_state(room_id, "m.room.power_levels").await;
+        levels.unwrap().unwrap()["users"][other] == 100
     })
     .await;
 }
@@ -265,15 +282,10 @@ async fn two_people_who_start_at_once_get_one_room() {
         })
         .await;
         // The one who made the room has all the power; the other gets as much as such a room can give.
-        let levels = an.room_state(&room_id, "m.room.power_levels").await;
-        let levels = levels.unwrap().unwrap()["users"].clone();
-        assert!(
-            levels
-                .as_object()
-                .unwrap()
-                .values()
-                .any(|level| level == 100)
-        );
+        let creators = an.sdk().get_room(&room_id).unwrap().creators().unwrap();
+        let is_an = creators[0] == an.sdk().user_id().unwrap();
+        let (maker, other) = if is_an { (&an, &binh) } else { (&binh, &an) };
+        has_power(maker, other, &room_id).await;
         eventually("they share no other room", || async {
             let mut rooms = an.sdk().joined_rooms().into_iter();
             rooms.all(|room| {
@@ -286,4 +298,110 @@ async fn two_people_who_start_at_once_get_one_room() {
         })
         .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_opened_to_everyone_is_refused_before_a_sync_tells() {
+    let server = Homeserver::start().await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    let room_id = open(&an, &binh, "dm_an_binh").await.unwrap();
+    accept(&binh, &room_id).await;
+    assert_eq!(open(&binh, &an, "dm_an_binh").await.unwrap(), room_id);
+    binh.stop_sync().await;
+    let room = an.sdk().get_room(&room_id).unwrap();
+    room.send_state_event(RoomJoinRulesEventContent::new(JoinRule::Public))
+        .await
+        .unwrap();
+    assert!(is_invalid(open(&binh, &an, "dm_an_binh").await));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_an_invited_person_could_not_read_is_refused() {
+    let server = Homeserver::start().await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    let room_id = squat(&an, "dm_an_binh", RoomPreset::PrivateChat).await;
+    let room = an.sdk().get_room(&room_id).unwrap();
+    room.send_state_event(RoomHistoryVisibilityEventContent::new(
+        HistoryVisibility::Joined,
+    ))
+    .await
+    .unwrap();
+    ask(&an, &binh, &room_id).await;
+    assert!(is_invalid(open(&an, &binh, "dm_an_binh").await));
+
+    // Once they are in it, they get the keys.
+    binh.join(&room_id).await.unwrap();
+    assert_eq!(open(&an, &binh, "dm_an_binh").await.unwrap(), room_id);
+    let message = an.send_text(&room_id, "chào").await.unwrap();
+    reads(&binh, &room_id, &message, "chào").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_is_invited_again_to_a_wrong_room() {
+    let server = Homeserver::start().await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    let room_id = squat(&an, "dm_an_binh", RoomPreset::PublicChat).await;
+    ask(&an, &binh, &room_id).await;
+    let invited = binh.sdk().get_room(&room_id).unwrap();
+    invited.leave().await.unwrap();
+    assert!(is_invalid(open_or(&an, &binh, "dm_an_binh", true).await));
+    // An invitation to the wrong room would come before this one.
+    let marker = squat(&an, "marker", RoomPreset::PrivateChat).await;
+    ask(&an, &binh, &marker).await;
+    assert_eq!(binh.invitations(), [marker]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_stays_in_a_room_the_other_person_left() {
+    let server = Homeserver::start().await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    let room_id = open(&an, &binh, "dm_an_binh").await.unwrap();
+    eventually("the invitation arrives", || async {
+        binh.invitations().contains(&room_id)
+    })
+    .await;
+    let room = an.sdk().get_room(&room_id).unwrap();
+    room.leave().await.unwrap();
+    assert!(matches!(
+        open(&binh, &an, "dm_an_binh").await,
+        Err(BridgeError::PeerNotInRoom)
+    ));
+    assert_eq!(state(&binh, &room_id), Some(RoomState::Left));
+
+    // The alias no longer leads to it, so they can start anew.
+    let again = open(&binh, &an, "dm_an_binh").await.unwrap();
+    assert_ne!(again, room_id);
+    assert_eq!(open(&an, &binh, "dm_an_binh").await.unwrap(), again);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_whose_making_was_interrupted_is_finished_once() {
+    let server = Homeserver::start().await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    tokio::select! {
+        _ = open(&an, &binh, "dm_an_binh") => panic!("it was not interrupted"),
+        () = eventually("the invitation arrives", || async { !binh.invitations().is_empty() }) => {}
+    }
+    let room_id = open(&an, &binh, "dm_an_binh").await.unwrap();
+    assert_eq!(binh.invitations(), std::slice::from_ref(&room_id));
+    has_power(&an, &binh, &room_id).await;
+
+    // Power that was taken away later stays away.
+    let peer = binh.sdk().user_id().unwrap();
+    let room = an.sdk().get_room(&room_id).unwrap();
+    room.update_power_levels(vec![(peer, int!(0))])
+        .await
+        .unwrap();
+    assert_eq!(open(&an, &binh, "dm_an_binh").await.unwrap(), room_id);
+    eventually("the power is gone", || async {
+        room.power_levels().await.unwrap().for_user(peer) == int!(0)
+    })
+    .await;
+
+    // Nor does anyone get power in a room that was made another way.
+    let other = squat(&an, "dm_an_binh2", RoomPreset::PrivateChat).await;
+    ask(&an, &binh, &other).await;
+    assert_eq!(open(&an, &binh, "dm_an_binh2").await.unwrap(), other);
+    let room = an.sdk().get_room(&other).unwrap();
+    assert_eq!(room.power_levels().await.unwrap().for_user(peer), int!(0));
 }

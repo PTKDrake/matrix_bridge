@@ -7,11 +7,14 @@ use matrix_sdk::{
     ruma::{
         OwnedRoomId, RoomAliasId, RoomId, UserId,
         api::{
-            client::{membership::get_member_events, room::create_room::v3 as create_room},
+            client::{
+                room::create_room::v3 as create_room,
+                state::{get_state_events, send_state_event},
+            },
             error::ErrorKind,
         },
         events::{
-            EmptyStateKey, InitialStateEvent,
+            EmptyStateKey, InitialStateEvent, StateEventType,
             room::{
                 encryption::RoomEncryptionEventContent,
                 history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
@@ -19,11 +22,10 @@ use matrix_sdk::{
                 member::MembershipState,
             },
         },
-        int,
         serde::Raw,
     },
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
@@ -40,15 +42,19 @@ const INVITATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// well before it writes it, so two people who start at the same moment each get a room, and the last keeps the alias.
 /// A homeserver that takes longer than this can still leave them with two.
 const ALIAS_SETTLES: Duration = Duration::from_secs(1);
+/// Stands in the power levels of a room this library created, until the other person has got theirs. The event that
+/// gives them drops it, so a room is finished once, also after the app was closed in between.
+const UNFINISHED: &str = "io.github.ptkdrake.matrix_bridge.unfinished";
 
 impl BridgeClient {
     /// Opens the encrypted room of the user and `user_id` that has the alias `alias_name` on this homeserver: joins
     /// it, or creates it with `power_levels` over the default ones. Two devices that do this at once get the
     /// room that keeps the alias, and after an error it can be called again. Answers once a sync brought the room with
-    /// the other person in it or invited: before that, a message would share its key with nobody.
+    /// the other person in it or invited, and able to read what is sent now.
     ///
-    /// Anyone can give a room this alias. One that others are in, or that people can enter without an invitation, is an
-    /// `InvalidDirectRoom`, and the user does not stay in it because of this call. When the other person left, they
+    /// Anyone can give a room this alias. One that others are in, that people can enter or read without an invitation,
+    /// or whose messages an invited person could not read, is an `InvalidDirectRoom`. The user does not stay in a wrong
+    /// room because of this call; after an error of the network they do, as calling again goes on from there. When the other person left, they
     /// are invited again with `invite_again`; without it that is `PeerNotInRoom`.
     pub async fn open_direct_room(
         &self,
@@ -75,7 +81,7 @@ impl BridgeClient {
             .room_of(&alias)
             .await?
             .ok_or(BridgeError::UnknownRoom)?;
-        self.enter(&room_id, user_id, invite_again).await?;
+        self.enter(&room_id, &alias, user_id, invite_again).await?;
         Ok(room_id)
     }
 
@@ -86,25 +92,38 @@ impl BridgeClient {
         alias: &RoomAliasId,
         user_id: &UserId,
     ) -> Result<bool> {
-        let (arrived, ()) = tokio::join!(
-            self.arrival(room_id, user_id, false),
+        let (ready, ()) = tokio::join!(
+            self.ready(room_id, user_id, false),
             tokio::time::sleep(ALIAS_SETTLES)
         );
-        arrived?;
+        if self.room_of(alias).await?.as_deref() == Some(room_id) {
+            // Only now, as nobody can take back the invitation of someone with the same power.
+            self.finish(room_id, user_id, ready?).await?;
+            return Ok(true);
+        }
         let room = self
             .client
             .get_room(room_id)
             .ok_or(BridgeError::UnknownRoom)?;
-        if self.room_of(alias).await?.as_deref() == Some(room_id) {
-            // Only now, as nobody can take back the invitation of someone with the same power.
-            room.update_power_levels(vec![(user_id, int!(100))])
-                .await
-                .map_err(sdk)?;
-            return Ok(true);
-        }
         room.kick_user(user_id, None).await.map_err(sdk)?;
         room.leave().await.map_err(sdk)?;
         Ok(false)
+    }
+
+    /// Gives the other person the same power in a room this device made, if that is still to be done.
+    async fn finish(&self, room_id: &RoomId, user_id: &UserId, found: Found) -> Result<()> {
+        let Some(mut levels) = found.unfinished else {
+            return Ok(());
+        };
+        levels["users"][user_id.as_str()] = json!(100);
+        let request = send_state_event::v3::Request::new_raw(
+            room_id.to_owned(),
+            StateEventType::RoomPowerLevels,
+            String::new(),
+            Raw::new(&levels).map_err(sdk)?.cast_unchecked(),
+        );
+        self.client.send(request).await.map_err(sdk)?;
+        Ok(())
     }
 
     async fn room_of(&self, alias: &RoomAliasId) -> Result<Option<OwnedRoomId>> {
@@ -117,22 +136,39 @@ impl BridgeClient {
         }
     }
 
-    async fn enter(&self, room_id: &RoomId, user_id: &UserId, invite_again: bool) -> Result<()> {
+    async fn enter(
+        &self,
+        room_id: &RoomId,
+        alias: &RoomAliasId,
+        user_id: &UserId,
+        invite_again: bool,
+    ) -> Result<()> {
         let joins = self.is_invited(room_id, user_id).await?;
         if joins {
             self.join(room_id).await?;
         }
-        let arrived = self.arrival(room_id, user_id, invite_again).await;
+        let error = match self.ready(room_id, user_id, invite_again).await {
+            Ok(found) => return self.finish(room_id, user_id, found).await,
+            Err(error) => error,
+        };
+        let wrong = matches!(
+            error,
+            BridgeError::InvalidDirectRoom
+                | BridgeError::RoomNotEncrypted
+                | BridgeError::PeerNotInRoom
+        );
         if joins
-            && matches!(
-                arrived,
-                Err(BridgeError::InvalidDirectRoom | BridgeError::RoomNotEncrypted)
-            )
+            && wrong
             && let Some(room) = self.client.get_room(room_id)
         {
+            if matches!(error, BridgeError::PeerNotInRoom) {
+                // Nobody is left who could invite anyone, so the alias would lead both to a dead end. Not everyone
+                // may remove it, and the room is left all the same.
+                let _ = self.client.remove_room_alias(alias).await;
+            }
             room.leave().await.map_err(sdk)?;
         }
-        arrived
+        Err(error)
     }
 
     /// Waits until this device is in the room, as when the app accepts invitations by itself, or has the invitation of
@@ -178,13 +214,17 @@ impl BridgeClient {
         alias_name: &str,
         power_levels: &Value,
     ) -> Result<Option<OwnedRoomId>> {
+        let mut power_levels = power_levels.clone();
+        if let Some(levels) = power_levels.as_object_mut() {
+            levels.insert(UNFINISHED.to_owned(), json!(true));
+        }
         let mut request = create_room::Request::new();
         request.invite = vec![user_id.to_owned()];
         request.is_direct = true;
         request.preset = Some(create_room::RoomPreset::PrivateChat);
         request.room_alias_name = Some(alias_name.to_owned());
         request.power_level_content_override =
-            Some(Raw::new(power_levels).map_err(sdk)?.cast_unchecked());
+            Some(Raw::new(&power_levels).map_err(sdk)?.cast_unchecked());
         request.initial_state = vec![
             Raw::new(&InitialStateEvent::new(
                 EmptyStateKey,
@@ -208,66 +248,114 @@ impl BridgeClient {
         }
     }
 
-    /// Checks who is in a room, and waits until this device knows enough of it to send.
-    async fn arrival(&self, room_id: &RoomId, user_id: &UserId, invite_again: bool) -> Result<()> {
-        self.check_people(room_id, user_id, invite_again).await?;
+    /// Checks a room, and waits until this device knows enough of it to send. Only a room that is right gets a new
+    /// invitation. It is checked again at the end, as it can change while this waits.
+    async fn ready(&self, room_id: &RoomId, user_id: &UserId, invite_again: bool) -> Result<Found> {
+        match self.inspect(room_id, user_id).await?.peer {
+            Some(membership) if is_active(&membership) => {}
+            Some(MembershipState::Leave) if invite_again => {
+                let room = self.client.get_room(room_id);
+                room.ok_or(BridgeError::UnknownRoom)?
+                    .invite_user_by_id(user_id)
+                    .await
+                    .map_err(|error| match error.client_api_error_kind() {
+                        Some(ErrorKind::Forbidden) => BridgeError::PeerNotInRoom,
+                        _ => sdk(error),
+                    })?;
+            }
+            _ => return Err(BridgeError::PeerNotInRoom),
+        }
+        self.arrival(room_id, user_id).await?;
+        let found = self.inspect(room_id, user_id).await?;
+        if !found.peer.as_ref().is_some_and(is_active) {
+            return Err(BridgeError::PeerNotInRoom);
+        }
+        Ok(found)
+    }
+
+    /// Waits until the store has what the SDK goes by when it encrypts for the other person.
+    async fn arrival(&self, room_id: &RoomId, user_id: &UserId) -> Result<()> {
         let mut updates = self.client.subscribe_to_all_room_updates();
-        let mut lacks = BridgeError::SyncTimeout;
         let arrived = async {
             loop {
                 if let Some(room) = self.client.get_room(room_id)
                     && room.state() == RoomState::Joined
+                    && room.encryption_state().is_encrypted()
+                    && gets_keys(&room, user_id).await?
                 {
-                    if !is_private(&room) {
-                        return Err(BridgeError::InvalidDirectRoom);
-                    }
-                    if has_member(&room, user_id).await? {
-                        if room.encryption_state().is_encrypted() {
-                            return Ok(());
-                        }
-                        lacks = BridgeError::RoomNotEncrypted;
-                    }
+                    return Ok(());
                 }
                 if let Err(RecvError::Closed) = updates.recv().await {
                     return Err(BridgeError::UnknownRoom);
                 }
             }
         };
-        let arrived = tokio::time::timeout(ARRIVAL_TIMEOUT, arrived).await;
-        arrived.unwrap_or_else(|_| Err(self.missing(lacks)))
+        tokio::time::timeout(ARRIVAL_TIMEOUT, arrived)
+            .await
+            .unwrap_or(Err(BridgeError::SyncTimeout))
     }
 
-    /// Asks the homeserver, as a device that just joined knows only the people the invitation named.
-    async fn check_people(
-        &self,
-        room_id: &RoomId,
-        user_id: &UserId,
-        invite_again: bool,
-    ) -> Result<()> {
-        let request = get_member_events::v3::Request::new(room_id.to_owned());
+    /// What the homeserver says of a room now, or why it is not one of only these two people. The store can be behind,
+    /// and a device that just joined knows only what the invitation told.
+    async fn inspect(&self, room_id: &RoomId, user_id: &UserId) -> Result<Found> {
+        let request = get_state_events::v3::Request::new(room_id.to_owned());
         let answer = self.client.send(request).await.map_err(sdk)?;
-        let mut peer = None;
-        for event in answer.chunk {
-            let event = event.deserialize().map_err(sdk)?;
-            if event.state_key() == user_id {
-                peer = Some(event.membership().clone());
-            } else if Some(event.state_key().as_ref()) != self.client.user_id()
-                && is_active(event.membership())
-            {
-                return Err(BridgeError::InvalidDirectRoom);
+        let own_id = self.client.user_id().ok_or(BridgeError::NotVerified)?;
+        let (mut own, mut peer, mut others) = (None, None, false);
+        let (mut creator, mut encrypted, mut levels) = (None, false, Value::Null);
+        // What holds in a room that does not say.
+        let (mut join_rule, mut visibility) = (JoinRule::Invite, HistoryVisibility::Shared);
+        for event in answer.room_state {
+            let mut event: Value = serde_json::from_str(event.json().get()).map_err(sdk)?;
+            let content = event["content"].take();
+            match (text(&event, "type"), text(&event, "state_key")) {
+                ("m.room.member", id) => {
+                    let membership = MembershipState::from(text(&content, "membership"));
+                    if id == own_id.as_str() {
+                        own = Some(membership);
+                    } else if id == user_id.as_str() {
+                        peer = Some(membership);
+                    } else {
+                        others |= is_active(&membership);
+                    }
+                }
+                ("m.room.create", "") => creator = Some(text(&event, "sender").to_owned()),
+                ("m.room.encryption", "") => encrypted = content["algorithm"].is_string(),
+                ("m.room.history_visibility", "") => {
+                    visibility = text(&content, "history_visibility").into();
+                }
+                ("m.room.join_rules", "") => {
+                    join_rule = serde_json::from_value(content).map_err(sdk)?;
+                }
+                ("m.room.power_levels", "") => levels = content,
+                _ => {}
             }
         }
-        match peer {
-            Some(membership) if is_active(&membership) => Ok(()),
-            Some(MembershipState::Leave) if invite_again => {
-                let room = self.client.get_room(room_id);
-                room.ok_or(BridgeError::UnknownRoom)?
-                    .invite_user_by_id(user_id)
-                    .await
-                    .map_err(sdk)
-            }
-            _ => Err(BridgeError::PeerNotInRoom),
+        if own != Some(MembershipState::Join) {
+            return Err(BridgeError::NotJoined);
         }
+        let readable = match visibility {
+            HistoryVisibility::Shared | HistoryVisibility::Invited => true,
+            // The SDK gives the keys only to those who joined, and an invited person never gets them later.
+            HistoryVisibility::Joined => peer == Some(MembershipState::Join),
+            // Anyone can look into the room.
+            _ => false,
+        };
+        if others || join_rule != JoinRule::Invite || !readable {
+            return Err(BridgeError::InvalidDirectRoom);
+        }
+        if !encrypted {
+            return Err(BridgeError::RoomNotEncrypted);
+        }
+        // Someone else's room can say anything, so only the user's own counts.
+        let unfinished = creator.as_deref() == Some(own_id.as_str()) && levels[UNFINISHED] == true;
+        if let Some(levels) = levels.as_object_mut() {
+            levels.remove(UNFINISHED);
+        }
+        Ok(Found {
+            peer,
+            unfinished: unfinished.then_some(levels),
+        })
     }
 
     /// Why something did not come: without a sync nobody knows more.
@@ -279,7 +367,19 @@ impl BridgeClient {
     }
 }
 
-/// Whether nobody can enter without an invitation, which is also how it is when the room does not say.
+/// A room that can be one of only two people.
+struct Found {
+    peer: Option<MembershipState>,
+    /// The power levels to complete, when this device made the room and the other person has not got theirs yet.
+    unfinished: Option<Value>,
+}
+
+fn text<'a>(content: &'a Value, field: &str) -> &'a str {
+    content[field].as_str().unwrap_or_default()
+}
+
+/// Whether nobody can enter without an invitation, by what the invitation tells. It need not tell, so the homeserver is
+/// asked after joining.
 fn is_private(room: &Room) -> bool {
     matches!(room.join_rule(), None | Some(JoinRule::Invite))
 }
@@ -288,8 +388,14 @@ fn is_active(membership: &MembershipState) -> bool {
     matches!(membership, MembershipState::Join | MembershipState::Invite)
 }
 
-/// Whether someone is in a room or invited to it, by what the store knows.
-async fn has_member(room: &Room, user_id: &UserId) -> Result<bool> {
+/// Whether the SDK gives someone the keys of what is sent now, by what the store knows.
+async fn gets_keys(room: &Room, user_id: &UserId) -> Result<bool> {
     let member = room.get_member_no_sync(user_id).await.map_err(sdk)?;
-    Ok(member.is_some_and(|member| is_active(member.membership())))
+    Ok(member.is_some_and(|member| match member.membership() {
+        MembershipState::Join => true,
+        MembershipState::Invite => {
+            room.history_visibility_or_default() != HistoryVisibility::Joined
+        }
+        _ => false,
+    }))
 }

@@ -4686,7 +4686,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   /// creates it when there is none, with `power_levels`, JSON, over the default ones. Two devices that do this at once
   /// get one room, and after an error it can be called again. A message sent once it answers reaches both.
   ///
-  /// `InvalidDirectRoom`: others are in the room, or could enter it. `PeerNotInRoom`: the other person left, and
+  /// `InvalidDirectRoom`: others are in the room or could enter it, or the other person could not read what is sent now. `PeerNotInRoom`: the other person left, and
   /// `invite_again` was not asked. `NotJoined`: the user left, and only the other person can invite them again.
   Future<String> openDirectRoom({
     required String userId,
