@@ -195,6 +195,9 @@ enum MatrixErrorKind {
   identityIncomplete,
   notVerified,
   roomNotEncrypted,
+
+  /// The type of the event is one that is always sent in clear.
+  neverEncrypted,
   unknownRoom,
   notJoined,
   invalidRoomKeys,

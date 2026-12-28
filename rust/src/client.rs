@@ -38,6 +38,8 @@ use crate::{
     verification::{IncomingVerification, listen},
 };
 
+/// In the store once this device knows that the identity it holds the private keys of is finished.
+const IDENTITY_FINISHED: &[u8] = b"matrix_bridge.identity_finished";
 /// How long `notification` waits for the key of a message.
 const NOTIFICATION_WAIT: Duration = Duration::from_secs(10);
 
@@ -269,14 +271,54 @@ impl BridgeClient {
     /// key of secret storage is the last thing `create_identity` writes, and only the device that creates an identity
     /// has its keys before that.
     async fn is_identity_unfinished(&self) -> Result<bool> {
-        Ok(self.holds_identity().await
-            && !self
-                .client
-                .encryption()
-                .secret_storage()
-                .is_enabled()
-                .await
-                .map_err(sdk)?)
+        if !self.holds_identity().await {
+            return Ok(false);
+        }
+        let secret_storage = self.client.encryption().secret_storage();
+        if !secret_storage.is_enabled().await.map_err(sdk)? {
+            return Ok(true);
+        }
+        self.note_identity_finished().await?;
+        Ok(false)
+    }
+
+    async fn note_identity_finished(&self) -> Result<()> {
+        let store = self.client.state_store();
+        store
+            .set_custom_value_no_read(IDENTITY_FINISHED, vec![1])
+            .await
+            .map_err(sdk)
+    }
+
+    /// To be called before the identity is made or replaced.
+    async fn forget_identity_finished(&self) -> Result<()> {
+        let store = self.client.state_store();
+        store
+            .remove_custom_value(IDENTITY_FINISHED)
+            .await
+            .map_err(sdk)?;
+        Ok(())
+    }
+
+    /// As `require_verified`, by what the store knows, so it needs no network. Only a device that holds the identity
+    /// and has not learned yet that it is finished, as one that was just verified by another, asks the homeserver.
+    pub(crate) async fn require_known_verified(&self) -> Result<()> {
+        let device = self.client.encryption().get_own_device().await;
+        if !device
+            .map_err(sdk)?
+            .is_some_and(|device| device.is_cross_signed_by_owner())
+        {
+            return Err(BridgeError::NotVerified);
+        }
+        let store = self.client.state_store();
+        let finished = store
+            .get_custom_value(IDENTITY_FINISHED)
+            .await
+            .map_err(sdk)?;
+        if finished.is_none() && self.holds_identity().await {
+            return self.require_verified().await;
+        }
+        Ok(())
     }
 
     /// Whether this device has all private keys of the identity.
@@ -318,17 +360,20 @@ impl BridgeClient {
         query.device_keys.insert(user_id.to_owned(), Vec::new());
         let answer = self.client.send(query).await.map_err(sdk)?;
         if !answer.master_keys.contains_key(user_id) {
+            self.forget_identity_finished().await?;
             let result = encryption.bootstrap_cross_signing(None).await;
             // Another device may have been first, and the homeserver can still have taken both identities; asking again
-            // makes the SDK drop the keys of the one that lost.
+            // makes the SDK drop the keys of the one that lost. Without an answer nobody knows which one that is.
             let trust = self.trust().await;
-            return match result {
-                _ if matches!(trust, Ok(DeviceTrust::Unverified)) => {
-                    Err(BridgeError::IdentityExists)
-                }
-                Ok(()) if !self.holds_identity().await => Err(BridgeError::IdentityExists),
-                result => result.map_err(sdk),
-            };
+            if matches!(trust, Ok(DeviceTrust::Unverified)) {
+                return Err(BridgeError::IdentityExists);
+            }
+            result.map_err(sdk)?;
+            trust?;
+            if !self.holds_identity().await {
+                return Err(BridgeError::IdentityExists);
+            }
+            return Ok(());
         }
         // It may be the identity of a device that came first since `trust` was asked. The homeserver can show its keys
         // one by one, so `trust` may not see it yet: only the device that made an identity holds its private keys.
@@ -371,6 +416,7 @@ impl BridgeClient {
                 return Err(BridgeError::IdentityIncomplete);
             }
         }
+        self.note_identity_finished().await?;
         Ok(key)
     }
 
@@ -386,7 +432,8 @@ impl BridgeClient {
             .recovery()
             .recover(recovery_key)
             .await
-            .map_err(recovery_error)
+            .map_err(recovery_error)?;
+        self.note_identity_finished().await
     }
 
     /// Replaces the recovery key; the old one stops working.
@@ -405,6 +452,7 @@ impl BridgeClient {
     pub async fn reset_identity(&self) -> Result<IdentityReset> {
         self.without_sync(async {
             self.trust().await?;
+            self.forget_identity_finished().await?;
             let handle = self
                 .client
                 .encryption()

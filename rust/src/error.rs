@@ -10,6 +10,8 @@ pub enum BridgeError {
     NotVerified,
     #[error("the room is not encrypted")]
     RoomNotEncrypted,
+    #[error("events of this type are always sent in clear")]
+    NeverEncrypted,
     #[error("the room is not known to this device")]
     UnknownRoom,
     #[error("the client already runs another session")]
