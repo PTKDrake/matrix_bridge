@@ -10,11 +10,14 @@ use matrix_sdk::{
     attachment::AttachmentConfig,
     deserialized_responses::TimelineEvent,
     ruma::{
-        RoomId, api::client::typing::create_typing_event::v3 as typing,
-        events::AnyMessageLikeEventContent, serde::Raw,
+        OwnedTransactionId, RoomId,
+        api::client::typing::create_typing_event::v3 as typing,
+        events::{AnyMessageLikeEventContent, MessageLikeEventType},
+        serde::Raw,
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendHandle},
 };
+use matrix_sdk_base::store::QueuedRequestKind;
 use serde_json::{Value, json};
 use tokio::sync::{
     broadcast::{Receiver, error::RecvError, error::TryRecvError},
@@ -54,12 +57,17 @@ pub enum PendingState {
 impl BridgeClient {
     /// Queues a message; never in clear, and never from a device that is not verified. It needs no network: what the
     /// store knows decides. Returns its transaction ID.
+    ///
+    /// Refuses `m.reaction`, which the SDK sends in clear, as every Matrix client does.
     pub async fn send(
         &self,
         room_id: &RoomId,
         event_type: &str,
         content: &Value,
     ) -> Result<String> {
+        if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
+            return Err(BridgeError::NeverEncrypted);
+        }
         let room = self.writable_room(room_id).await?;
         let content = Raw::new(content)
             .map_err(sdk)?
@@ -158,18 +166,13 @@ impl BridgeClient {
     }
 
     async fn writable_room(&self, room_id: &RoomId) -> Result<Room> {
-        let encryption = self.client.encryption();
-        encryption.wait_for_e2ee_initialization_tasks().await;
-        let device = encryption.get_own_device().await.map_err(sdk)?;
-        if !device.is_some_and(|device| device.is_cross_signed_by_owner()) {
-            return Err(BridgeError::NotVerified);
-        }
+        self.require_known_verified().await?;
         let room = self.room(room_id)?;
         if room.state() != RoomState::Joined {
             return Err(BridgeError::NotJoined);
         }
-        let encryption = room.latest_encryption_state().await.map_err(sdk)?;
-        if !encryption.is_encrypted() {
+        // A sync brings all state of a room, so one whose encryption is still unknown has none, or was not synced yet.
+        if !room.encryption_state().is_encrypted() {
             return Err(BridgeError::RoomNotEncrypted);
         }
         Ok(room)
@@ -262,7 +265,10 @@ impl Outbox {
     /// What is pending beside `events`, which must have been read before this is called.
     pub(crate) async fn beside(&mut self, events: &[TimelineEvent]) -> Result<Vec<PendingMessage>> {
         let queue = self.room.send_queue();
-        let (echoes, _) = queue.subscribe().await.map_err(sdk)?;
+        let (mut echoes, _) = queue.subscribe().await.map_err(sdk)?;
+        let order = self.queue_order().await?;
+        // One that is not there was just uploaded or sent, so it comes first.
+        echoes.sort_by_key(|echo| order.get(&echo.transaction_id));
         loop {
             match self.updates.try_recv() {
                 Ok(update) => self.note(Ok(update)),
@@ -270,18 +276,28 @@ impl Outbox {
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             };
         }
-        let queued = pending(echoes, queue.is_enabled());
-        let is_queued = |id: &str| queued.iter().any(|message| message.transaction_id == id);
+        let mut queued = pending(echoes, queue.is_enabled());
+        let mut before: HashMap<_, _> = self
+            .pending
+            .iter()
+            .map(|message| (message.transaction_id.as_str(), message))
+            .collect();
+        for message in &mut queued {
+            // The SDK gives a file a new time once it is uploaded.
+            if let Some(known) = before.remove(message.transaction_id.as_str()) {
+                message.created_at = known.created_at;
+            }
+        }
+        // What the queue dropped was sent before what it still has.
         let mut all: Vec<_> = self
             .pending
             .iter()
-            .filter(|message| {
-                !is_queued(&message.transaction_id)
-                    && !self.cancelled.contains(&message.transaction_id)
-            })
+            .filter(|message| before.contains_key(message.transaction_id.as_str()))
             .cloned()
             .collect();
         all.extend(queued);
+        // Also what was cancelled after the queue was read.
+        all.retain(|message| !self.cancelled.contains(&message.transaction_id));
         if !all.is_empty() {
             // An event may come before the queue tells that it was sent.
             self.sent.extend(events.iter().filter_map(sent_as));
@@ -294,6 +310,21 @@ impl Outbox {
         self.cancelled.clear();
         self.pending.clone_from(&all);
         Ok(all)
+    }
+
+    /// The place of each message in the queue. The SDK lists the files that are not uploaded yet after everything else.
+    async fn queue_order(&self) -> Result<HashMap<OwnedTransactionId, usize>> {
+        let client = self.room.client();
+        let requests = client
+            .state_store()
+            .load_send_queue_requests(self.room.room_id())
+            .await
+            .map_err(sdk)?;
+        let ids = requests.into_iter().map(|request| match request.kind {
+            QueuedRequestKind::MediaUpload { related_to, .. } => related_to,
+            _ => request.transaction_id,
+        });
+        Ok(ids.enumerate().map(|(place, id)| (id, place)).collect())
     }
 
     /// What an event was as a pending message, for one that was since the timeline opened.

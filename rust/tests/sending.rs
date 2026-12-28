@@ -3,7 +3,8 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use matrix_bridge::{
-    BridgeClient, BridgeError, Message, PendingMessage, PendingState, SyncState, TimelineItem,
+    BridgeClient, BridgeError, ClientConfig, DeviceTrust, Message, PendingMessage, PendingState,
+    SyncState, TimelineItem,
     matrix_sdk::ruma::{RoomId, api::client::room::create_room::v3::Request as CreateRoom},
 };
 use serde_json::{Value, json};
@@ -232,6 +233,31 @@ async fn a_refused_message_holds_those_after_it_until_it_is_dropped() {
     })
     .await;
     assert!(!an.cancel(&room_id, &refused).await.unwrap());
+
+    // Nor a file over 24 MB.
+    let refused = an
+        .send_file(
+            &room_id,
+            "lớn.bin",
+            "application/octet-stream",
+            vec![0; 30 << 20],
+        )
+        .await
+        .unwrap();
+    send(&an, &room_id, "sau nữa").await;
+    becomes("the file holds the next one", &an_shown, |shown| {
+        shown.pending()
+            == [
+                ("lớn.bin".to_owned(), PendingState::Failed),
+                ("sau nữa".to_owned(), PendingState::Waiting),
+            ]
+    })
+    .await;
+    assert!(an.cancel(&room_id, &refused).await.unwrap());
+    becomes("it goes once the file is dropped", &binh_shown, |shown| {
+        shown.arrived() == ["sau", "sau nữa"]
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -251,6 +277,13 @@ async fn nothing_is_queued_from_an_unverified_device_or_in_clear() {
         Err(BridgeError::NotVerified)
     ));
 
+    let reaction =
+        json!({ "m.relates_to": { "rel_type": "m.annotation", "event_id": "$a", "key": "👍" } });
+    assert!(matches!(
+        an.send(&room_id, "m.reaction", &reaction).await,
+        Err(BridgeError::NeverEncrypted)
+    ));
+
     let clear = an.sdk().create_room(CreateRoom::new()).await.unwrap();
     assert!(matches!(
         an.send(clear.room_id(), "m.room.message", &content).await,
@@ -261,6 +294,133 @@ async fn nothing_is_queued_from_an_unverified_device_or_in_clear() {
             .await,
         Err(BridgeError::RoomNotEncrypted)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_queued_while_the_identity_is_unfinished() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&binh, &an).await;
+    let first = server.device("dung", "DUNG1").await;
+    first
+        .sdk()
+        .encryption()
+        .bootstrap_cross_signing(None)
+        .await
+        .unwrap();
+    support::invite(&binh, &first, &room_id).await;
+    let content = json!({ "msgtype": "m.text", "body": "chưa" });
+    for _ in 0..2 {
+        assert!(matches!(
+            first.send(&room_id, "m.room.message", &content).await,
+            Err(BridgeError::NotVerified)
+        ));
+        assert!(matches!(
+            first
+                .send_file(&room_id, "a.txt", "text/plain", vec![1])
+                .await,
+            Err(BridgeError::NotVerified)
+        ));
+        assert_eq!(first.trust().await.unwrap(), DeviceTrust::NoIdentity);
+    }
+
+    first.create_identity().await.unwrap();
+    let shown = timeline(&binh, &room_id);
+    send(&first, &room_id, "rồi").await;
+    becomes("it goes once finished", &shown, |shown| {
+        shown.arrived() == ["rồi"]
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_queued_at_once_when_the_network_hangs_after_a_restart() {
+    let server = Homeserver::start().await;
+    let session = server.session("an", "AN1").await;
+    let an = server.open("AN1", "store key").await.unwrap();
+    an.restore(session.clone()).await.unwrap();
+    an.start_sync();
+    an.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    drop(an);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // It takes connections and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let an = BridgeClient::open(ClientConfig {
+        homeserver_url: format!("http://{}", silent.local_addr().unwrap()),
+        store_path: server.store("AN1"),
+        store_key: "store key".to_owned(),
+    })
+    .await
+    .unwrap();
+    an.restore(session).await.unwrap();
+    an.start_sync();
+    let content = json!({ "msgtype": "m.text", "body": "treo" });
+    let queued = async {
+        an.send(&room_id, "m.room.message", &content).await.unwrap();
+        an.send_file(&room_id, "a.txt", "text/plain", vec![1])
+            .await
+            .unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(2), queued)
+        .await
+        .unwrap();
+    let shown = timeline(&an, &room_id);
+    becomes("they are pending", &shown, |shown| {
+        let bodies: Vec<_> = shown.pending().into_iter().map(|(body, _)| body).collect();
+        bodies == ["treo", "a.txt"]
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_and_texts_keep_their_order() {
+    let mut server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
+    let bodies = ["một.txt", "hai", "ba.txt", "bốn"];
+    let messages = async || {
+        for body in bodies {
+            if body.ends_with(".txt") {
+                an.send_file(&room_id, body, "text/plain", b"xin".to_vec())
+                    .await
+                    .unwrap();
+            } else {
+                send(&an, &room_id, body).await;
+            }
+        }
+    };
+
+    server.stop();
+    eventually("the device is offline", || async {
+        *an.sync_state().borrow() == SyncState::Offline
+    })
+    .await;
+    messages().await;
+    becomes("they wait in order", &an_shown, |shown| {
+        shown.pending() == bodies.map(|body| (body.to_owned(), PendingState::Waiting))
+    })
+    .await;
+    server.start_again().await;
+    for shown in [&an_shown, &binh_shown] {
+        becomes("they arrive in order", shown, |shown| {
+            shown.arrived() == bodies && shown.pending.is_empty()
+        })
+        .await;
+    }
+    let shown = an_shown.lock().await;
+    assert_steady(&shown, &bodies);
+    for now in &shown.seen {
+        let places: Vec<_> = now
+            .iter()
+            .map(|shown| bodies.iter().position(|body| body == shown))
+            .collect();
+        assert!(places.is_sorted(), "out of order: {now:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

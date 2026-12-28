@@ -3,6 +3,9 @@
 //! It owns the Matrix session, the encrypted store and the identity of the device. It knows nothing about the
 //! app around it: where credentials come from, what a device is called and what the screens say are the app's.
 
+// The futures of the SDK are nested deeper than the compiler follows by default.
+#![recursion_limit = "256"]
+
 #[cfg(target_os = "android")]
 mod android;
 pub mod api;

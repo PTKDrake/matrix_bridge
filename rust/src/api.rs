@@ -30,6 +30,8 @@ pub enum MatrixErrorKind {
     IdentityIncomplete,
     NotVerified,
     RoomNotEncrypted,
+    /// The type of the event is one that is always sent in clear.
+    NeverEncrypted,
     UnknownRoom,
     NotJoined,
     InvalidRoomKeys,
@@ -61,6 +63,7 @@ impl From<BridgeError> for MatrixException {
             BridgeError::IdentityIncomplete => MatrixErrorKind::IdentityIncomplete,
             BridgeError::NotVerified => MatrixErrorKind::NotVerified,
             BridgeError::RoomNotEncrypted => MatrixErrorKind::RoomNotEncrypted,
+            BridgeError::NeverEncrypted => MatrixErrorKind::NeverEncrypted,
             BridgeError::UnknownRoom => MatrixErrorKind::UnknownRoom,
             BridgeError::NotJoined => MatrixErrorKind::NotJoined,
             BridgeError::OtherSession => MatrixErrorKind::OtherSession,
