@@ -33,6 +33,13 @@ pub enum MatrixErrorKind {
     /// The type of the event is one that is always sent in clear.
     NeverEncrypted,
     UnknownRoom,
+    /// The room with the alias of two people has others in it, can be entered or read by anyone, or hides from an
+    /// invited person what is sent before they join.
+    InvalidDirectRoom,
+    /// The other person of a direct room left it.
+    PeerNotInRoom,
+    /// The device is offline, or the homeserver is slow.
+    SyncTimeout,
     NotJoined,
     InvalidRoomKeys,
     OtherSession,
@@ -65,6 +72,9 @@ impl From<BridgeError> for MatrixException {
             BridgeError::RoomNotEncrypted => MatrixErrorKind::RoomNotEncrypted,
             BridgeError::NeverEncrypted => MatrixErrorKind::NeverEncrypted,
             BridgeError::UnknownRoom => MatrixErrorKind::UnknownRoom,
+            BridgeError::InvalidDirectRoom => MatrixErrorKind::InvalidDirectRoom,
+            BridgeError::PeerNotInRoom => MatrixErrorKind::PeerNotInRoom,
+            BridgeError::SyncTimeout => MatrixErrorKind::SyncTimeout,
             BridgeError::NotJoined => MatrixErrorKind::NotJoined,
             BridgeError::OtherSession => MatrixErrorKind::OtherSession,
             BridgeError::InvalidRoomKeys => MatrixErrorKind::InvalidRoomKeys,
@@ -332,6 +342,28 @@ impl MatrixDevice {
     pub async fn join(&self, room_id: String) -> Answer<()> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         Ok(self.client().join(&room_id).await?)
+    }
+
+    /// Opens the encrypted room of the user and `user_id` that has the alias `#alias_name` on this homeserver, and
+    /// creates it when there is none, with `power_levels`, JSON, over the default ones. Two devices that do this at once
+    /// get one room, and after an error it can be called again. A message sent once it answers reaches both.
+    ///
+    /// `InvalidDirectRoom`: others are in the room or could enter it, or the other person could not read what is sent now. `PeerNotInRoom`: the other person left, and
+    /// `invite_again` was not asked. `NotJoined`: the user left, and only the other person can invite them again.
+    pub async fn open_direct_room(
+        &self,
+        user_id: String,
+        alias_name: String,
+        power_levels: String,
+        invite_again: bool,
+    ) -> Answer<String> {
+        let user_id = UserId::parse(user_id).map_err(invalid)?;
+        let power_levels = serde_json::from_str(&power_levels).map_err(invalid)?;
+        Ok(self
+            .client()
+            .open_direct_room(&user_id, &alias_name, &power_levels, invite_again)
+            .await?
+            .to_string())
     }
 
     /// The content of a state event with an empty state key, as JSON.

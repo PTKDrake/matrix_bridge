@@ -14,6 +14,12 @@ pub enum BridgeError {
     NeverEncrypted,
     #[error("the room is not known to this device")]
     UnknownRoom,
+    #[error("the room with this alias is not one of only these two people")]
+    InvalidDirectRoom,
+    #[error("the other person left the room, or was never invited")]
+    PeerNotInRoom,
+    #[error("no sync brought what was waited for")]
+    SyncTimeout,
     #[error("the client already runs another session")]
     OtherSession,
     #[error("this device has not joined the room")]

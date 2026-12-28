@@ -5,7 +5,10 @@ mod support;
 use std::process::Stdio;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use matrix_bridge::{BridgeClient, DeviceTrust, SignedToDevice, matrix_sdk::ruma::RoomId};
+use matrix_bridge::{
+    BridgeClient, DeviceTrust, SignedToDevice,
+    matrix_sdk::ruma::{RoomId, UserId},
+};
 use serde_json::{Value, json};
 use support::{Homeserver, encrypted_room, eventually, read, reads};
 use tokio::{
@@ -220,7 +223,7 @@ async fn a_new_app_scans_the_code_of_a_verified_web() {
     web.reads(room.as_str(), &answer, "từ app").await;
 }
 
-const ROOM_HISTORY: &str = "vn.ors.obee.room_history";
+const ROOM_HISTORY: &str = "org.example.room_history";
 
 async fn joins(app: &BridgeClient, room: &RoomId) {
     eventually("the invitation arrives", || async {
@@ -255,12 +258,12 @@ async fn next_of(
     .expect("the message arrives")
 }
 
-/// What O-Bee applies before importing the latest messages a member shared: the group allows sharing, and the
+/// What an app applies before importing the latest messages a member shared: the group allows sharing, and the
 /// sender may add members.
 async fn import_shared_history(app: &BridgeClient, message: &SignedToDevice) -> usize {
     let room = RoomId::parse(message.content["room_id"].as_str().unwrap()).unwrap();
     let allowed = app
-        .room_state(&room, "vn.ors.obee.history_sharing")
+        .room_state(&room, "org.example.history_sharing")
         .await
         .unwrap()
         .is_none_or(|setting| setting["allowed"] == json!(true));
@@ -314,7 +317,7 @@ async fn the_app_takes_the_latest_messages_the_web_shares_and_nothing_before() {
         json!({ "roomId": room, "userId": "@binh:bridge.test", "fromEventId": latest }),
     )
     .await;
-    // The keys come before the user has joined, as in O-Bee: the app keeps them until it has.
+    // The keys come before the user has joined, as they may: the app keeps them until it has.
     let message = next_of(&mut messages, ROOM_HISTORY).await;
     assert_eq!(message.sender, "@an:bridge.test");
     assert_eq!(message.device_id, "WEB1");
@@ -396,5 +399,32 @@ async fn messages_from_a_device_its_owner_did_not_sign_never_reach_the_app() {
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     while let Ok(message) = messages.try_recv() {
         assert_ne!(message.sender, "@chi:bridge.test", "{message:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_web_reads_the_first_message_of_the_app() {
+    let server = Homeserver::start().await;
+    let app = server.device("an", "APP1").await;
+    app.create_identity().await.unwrap();
+    for round in 0..5 {
+        let user = format!("binh{round}");
+        let web = Web::start(&server, &user, "WEB1").await;
+        web.call("createIdentity", json!({})).await;
+        let user_id = UserId::parse(format!(
+            "@{user}:{}",
+            app.sdk().user_id().unwrap().server_name()
+        ));
+        let room = app
+            .open_direct_room(
+                &user_id.unwrap(),
+                &format!("dm_an_{user}"),
+                &json!({}),
+                false,
+            )
+            .await
+            .unwrap();
+        let first = app.send_text(&room, "chào").await.unwrap();
+        web.reads(room.as_str(), &first, "chào").await;
     }
 }
