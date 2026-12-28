@@ -44,6 +44,12 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// As `account_data`, as the homeserver has it now.
   Future<String?> fetchAccountData({required String eventType});
 
+  /// The content of one piece of account data of a room as JSON, as the homeserver has it now.
+  Future<String?> fetchRoomAccountData({
+    required String roomId,
+    required String eventType,
+  });
+
   /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
   /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on.
   Future<String> finishReset({
@@ -119,11 +125,22 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required bool inviteAgain,
   });
 
+  /// Reacts to a message with `key`, in clear as every Matrix client does. Returns the ID of the reaction, with which
+  /// `redact` removes it.
+  Future<String> react({
+    required String roomId,
+    required String eventId,
+    required String key,
+  });
+
   Future<void> recover({required String recoveryKey});
 
   /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none
   /// after another device replaced it. Asks the homeserver.
   Future<String?> recoveryKeyId({required String recoveryKey});
+
+  /// Takes a message or a reaction of the user back, for everyone. One already taken back stays so.
+  Future<void> redact({required String roomId, required String eventId});
 
   Future<MatrixVerification> requestVerification();
 
@@ -173,6 +190,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Replaces one piece of account data with a JSON object. `account_data` has it after the next sync.
   Future<void> setAccountData({
+    required String eventType,
+    required String content,
+  });
+
+  /// Replaces one piece of account data of a room with a JSON object. `rooms` has it after the next sync.
+  Future<void> setRoomAccountData({
+    required String roomId,
     required String eventType,
     required String content,
   });

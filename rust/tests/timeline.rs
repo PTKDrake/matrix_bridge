@@ -527,3 +527,77 @@ async fn missing_many_messages_does_not_lose_those_before() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_reacts_takes_back_and_hides() {
+    const HIDDEN: &str = "test.hidden";
+    let mut server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&an, &room_id);
+    let message = an.send_text(&room_id, "Họp lúc 3 giờ").await.unwrap();
+    let message = EventId::parse(&message).unwrap();
+    reads(&binh, &room_id, message.as_str(), "Họp lúc 3 giờ").await;
+
+    let first = binh.react(&room_id, &message, "👍").await.unwrap();
+    let second = binh.react(&room_id, &message, "❤️").await.unwrap();
+    becomes("both reactions", &shown, |shown| {
+        let reactions = &messages(shown)[0].reactions;
+        reactions.len() == 2 && reactions[0].event_id == first && reactions[1].key == "❤️"
+    })
+    .await;
+    let first = EventId::parse(&first).unwrap();
+    binh.redact(&room_id, &first).await.unwrap();
+    // As after an answer that was lost.
+    binh.redact(&room_id, &first).await.unwrap();
+    becomes("one reaction", &shown, |shown| {
+        let reactions = &messages(shown)[0].reactions;
+        reactions.len() == 1 && reactions[0].event_id == second
+    })
+    .await;
+
+    binh.redact(&room_id, &message)
+        .await
+        .expect_err("the message of someone else");
+    an.redact(&room_id, &message).await.unwrap();
+    becomes("taken back", &shown, |shown| {
+        messages(shown)[0].message.is_none()
+    })
+    .await;
+
+    let again = server.device("binh", "BINH2").await;
+    assert_eq!(
+        binh.fetch_room_account_data(&room_id, HIDDEN)
+            .await
+            .unwrap(),
+        None
+    );
+    for ids in [json!([message]), json!([message, first])] {
+        let content = json!({ "event_ids": ids });
+        binh.set_room_account_data(&room_id, HIDDEN, &content)
+            .await
+            .unwrap();
+        assert_eq!(
+            again
+                .fetch_room_account_data(&room_id, HIDDEN)
+                .await
+                .unwrap(),
+            Some(content)
+        );
+    }
+
+    server.stop();
+    let started = std::time::Instant::now();
+    assert!(binh.react(&room_id, &message, "👍").await.is_err());
+    assert!(
+        binh.fetch_room_account_data(&room_id, HIDDEN)
+            .await
+            .is_err()
+    );
+    assert!(started.elapsed() < Duration::from_secs(60));
+}
