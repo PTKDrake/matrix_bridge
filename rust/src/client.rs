@@ -34,6 +34,7 @@ use tokio::{
 
 use crate::{
     error::{BridgeError, Result, sdk},
+    sending::keep_sending,
     verification::{IncomingVerification, listen},
 };
 
@@ -98,6 +99,7 @@ pub struct BridgeClient {
     sync_state: watch::Sender<SyncState>,
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
     pub(crate) timelines: std::sync::Mutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
+    sending: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl BridgeClient {
@@ -141,6 +143,7 @@ impl BridgeClient {
             sync_state: watch::Sender::new(SyncState::Waiting),
             rooms: std::sync::Mutex::new(None),
             timelines: std::sync::Mutex::default(),
+            sending: std::sync::Mutex::new(None),
         })
     }
 
@@ -169,7 +172,12 @@ impl BridgeClient {
         self.client
             .restore_session(AuthSession::Matrix(session))
             .await
-            .map_err(sdk)
+            .map_err(sdk)?;
+        *self.sending.lock().expect("sending lock") = Some(tokio::spawn(keep_sending(
+            self.client.clone(),
+            self.sync_state(),
+        )));
+        Ok(())
     }
 
     /// Syncs until `stop_sync`. Errors, such as no network, are retried with a growing delay.
@@ -518,8 +526,10 @@ impl Drop for BridgeClient {
         for task in self.timelines.lock().expect("timelines lock").values() {
             task.abort();
         }
-        if let Some(task) = self.sync.lock().expect("sync lock").take() {
-            task.abort();
+        for task in [&self.sync, &self.sending] {
+            if let Some(task) = task.lock().expect("task lock").take() {
+                task.abort();
+            }
         }
     }
 }

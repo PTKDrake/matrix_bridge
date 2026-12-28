@@ -326,6 +326,80 @@ require_exp = true
     ngoc.dispose();
   });
 
+  test('a queued message shows as pending until the room has it', () async {
+    final khanh = await device('khanh', 'KHANH1');
+    await khanh.createIdentity();
+    final token = (await login('khanh', 'KHANH2'))['access_token'] as String;
+    Future<String> room(List<Object> state) async {
+      final created = await send('POST', 'createRoom', token, {
+        'initial_state': state,
+      });
+      final roomId = created['room_id'] as String;
+      await khanh
+          .rooms(
+            request: const MatrixRoomsRequest(
+              state: [],
+              roomAccountData: [],
+              accountData: [],
+              removedMessages: '',
+            ),
+          )
+          .firstWhere(
+            (update) => update.rooms.any((room) => room.roomId == roomId),
+          )
+          .timeout(const Duration(seconds: 20));
+      return roomId;
+    }
+
+    final content = jsonEncode({'msgtype': 'm.text', 'body': 'Chào'});
+    final clear = await room([]);
+    await expectLater(
+      khanh.send(roomId: clear, eventType: 'm.room.message', content: content),
+      throwsA(
+        isA<MatrixException>().having(
+          (error) => error.kind,
+          'kind',
+          MatrixErrorKind.roomNotEncrypted,
+        ),
+      ),
+    );
+
+    final roomId = await room([
+      {
+        'type': 'm.room.encryption',
+        'state_key': '',
+        'content': {'algorithm': 'm.megolm.v1.aes-sha2'},
+      },
+    ]);
+    final updates = <MatrixTimelineUpdate>[];
+    final isSent = Completer<void>();
+    final timeline = khanh.timeline(roomId: roomId).listen((update) {
+      updates.add(update);
+      final hasMessage = update.items.any(
+        (item) => item.message?.event?.contains('Chào') ?? false,
+      );
+      if (hasMessage && !isSent.isCompleted) isSent.complete();
+    });
+    final id = await khanh.send(
+      roomId: roomId,
+      eventType: 'm.room.message',
+      content: content,
+    );
+    await isSent.future.timeout(const Duration(seconds: 20));
+    expect(updates.last.pending, isEmpty);
+    for (final message in updates.expand((update) => update.pending)) {
+      expect(message.transactionId, id);
+      expect(message.state, MatrixPendingState.sending);
+      expect(jsonDecode(message.event), {
+        'type': 'm.room.message',
+        'content': jsonDecode(content),
+      });
+    }
+    expect(await khanh.cancel(roomId: roomId, transactionId: id), false);
+    unawaited(timeline.cancel());
+    khanh.dispose();
+  });
+
   test('the list of rooms starts with an invitation and follows it', () async {
     final giang = await device('giang', 'GIANG1');
     final states = StreamIterator(giang.syncState());

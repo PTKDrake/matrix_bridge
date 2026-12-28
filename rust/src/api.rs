@@ -11,9 +11,9 @@ use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use tokio::runtime::Handle;
 
 use crate::{
-    BridgeClient, BridgeError, ClientConfig, IdentityReset, IncomingVerification, Message, QrFlow,
-    RoomSummary, RoomsRequest, RoomsUpdate, Session, SyncState, TimelineItem, TimelineUpdate,
-    VerificationFlow, frb_generated::StreamSink,
+    BridgeClient, BridgeError, ClientConfig, IdentityReset, IncomingVerification, Message,
+    PendingMessage, PendingState, QrFlow, RoomSummary, RoomsRequest, RoomsUpdate, Session,
+    SyncState, TimelineItem, TimelineUpdate, VerificationFlow, frb_generated::StreamSink,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +245,52 @@ impl MatrixDevice {
     pub async fn send_text(&self, room_id: String, body: String) -> Answer<String> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         Ok(self.client().send_text(&room_id, &body).await?)
+    }
+
+    /// Queues a message, its `content` as JSON, and returns its transaction ID. The timeline of the room tells what
+    /// becomes of it. It needs no network, and waits in the store for it, also while the app is closed.
+    pub async fn send(
+        &self,
+        room_id: String,
+        event_type: String,
+        content: String,
+    ) -> Answer<String> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let content = serde_json::from_str(&content).map_err(invalid)?;
+        Ok(self.client().send(&room_id, &event_type, &content).await?)
+    }
+
+    /// Queues a file as `send` does a message.
+    pub async fn send_file(
+        &self,
+        room_id: String,
+        name: String,
+        mime_type: String,
+        data: Vec<u8>,
+    ) -> Answer<String> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self
+            .client()
+            .send_file(&room_id, &name, &mime_type, data)
+            .await?)
+    }
+
+    /// Tries a message that failed again.
+    pub async fn retry(&self, room_id: String, transaction_id: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().retry(&room_id, &transaction_id).await?)
+    }
+
+    /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
+    pub async fn cancel(&self, room_id: String, transaction_id: String) -> Answer<bool> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().cancel(&room_id, &transaction_id).await?)
+    }
+
+    /// Tells the others that the user types, for a few seconds: say it again while they do.
+    pub async fn typing(&self, room_id: String, is_typing: bool) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().typing(&room_id, is_typing).await?)
     }
 
     pub async fn message(&self, room_id: String, event_id: String) -> Answer<MatrixMessage> {
@@ -586,6 +632,8 @@ pub struct MatrixTimelineUpdate {
     pub index: u32,
     pub removed: u32,
     pub items: Vec<MatrixTimelineItem>,
+    /// All that this device has yet to send, the oldest first. They come after the items.
+    pub pending: Vec<MatrixPendingMessage>,
     /// Who else is typing now.
     pub typing: Vec<String>,
     /// The device was away for so many messages that the items before them are gone from the timeline. `load_older`
@@ -609,6 +657,40 @@ pub struct MatrixTimelineItem {
     pub reactions: Vec<MatrixReaction>,
     /// Who read up to this item and no further, the user too. Someone who read less than what is loaded is on no item.
     pub readers: Vec<MatrixReader>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixPendingState {
+    Sending,
+    /// For the network, or for a message before it that failed.
+    Waiting,
+    /// The homeserver refused it, or it could not be encrypted: `retry` or `cancel` it. Those after it wait.
+    Failed,
+}
+
+/// A message of this device that the room does not have yet.
+#[derive(Debug, Clone)]
+pub struct MatrixPendingMessage {
+    pub transaction_id: String,
+    pub created_at: i64,
+    /// Its `type` and `content`, as JSON.
+    pub event: String,
+    pub state: MatrixPendingState,
+}
+
+impl From<PendingMessage> for MatrixPendingMessage {
+    fn from(message: PendingMessage) -> Self {
+        Self {
+            transaction_id: message.transaction_id,
+            created_at: message.created_at.cast_signed(),
+            event: message.event.to_string(),
+            state: match message.state {
+                PendingState::Sending => MatrixPendingState::Sending,
+                PendingState::Waiting => MatrixPendingState::Waiting,
+                PendingState::Failed => MatrixPendingState::Failed,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -637,6 +719,7 @@ impl From<TimelineUpdate> for MatrixTimelineUpdate {
             index: count(update.index),
             removed: count(update.removed),
             items: update.items.into_iter().map(Into::into).collect(),
+            pending: update.pending.into_iter().map(Into::into).collect(),
             typing: update.typing,
             was_cut: update.was_cut,
         }

@@ -1,0 +1,275 @@
+mod support;
+
+use std::{sync::Arc, time::Duration};
+
+use matrix_bridge::{
+    BridgeClient, BridgeError, Message, PendingMessage, PendingState, SyncState, TimelineItem,
+    matrix_sdk::ruma::{RoomId, api::client::room::create_room::v3::Request as CreateRoom},
+};
+use serde_json::{Value, json};
+use support::{Homeserver, encrypted_room, eventually, reads};
+use tokio::sync::Mutex;
+
+#[derive(Default)]
+struct Shown {
+    items: Vec<TimelineItem>,
+    pending: Vec<PendingMessage>,
+    typing: Vec<String>,
+    /// The messages after each update, with what is pending.
+    seen: Vec<Vec<String>>,
+}
+
+impl Shown {
+    fn arrived(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter_map(|item| match item.message.as_ref()? {
+                Message::Content(event) => body(event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pending(&self) -> Vec<(String, PendingState)> {
+        self.pending
+            .iter()
+            .filter_map(|message| Some((body(&message.event)?, message.state)))
+            .collect()
+    }
+}
+
+fn body(event: &Value) -> Option<String> {
+    Some(event["content"]["body"].as_str()?.to_owned())
+}
+
+fn timeline(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Shown>> {
+    let mut updates = client.timeline(room_id).unwrap();
+    let shown = Arc::new(Mutex::new(Shown::default()));
+    let filled = shown.clone();
+    tokio::spawn(async move {
+        while let Some(update) = updates.recv().await {
+            let mut shown = filled.lock().await;
+            let end = update.index + update.removed;
+            shown.items.splice(update.index..end, update.items);
+            shown.pending = update.pending;
+            shown.typing = update.typing;
+            let mut now = shown.arrived();
+            now.extend(shown.pending().into_iter().map(|(body, _)| body));
+            shown.seen.push(now);
+        }
+    });
+    shown
+}
+
+async fn becomes(what: &str, shown: &Mutex<Shown>, check: impl Fn(&Shown) -> bool) {
+    for _ in 0..240 {
+        if check(&*shown.lock().await) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let shown = shown.lock().await;
+    panic!(
+        "did not happen: {what}; arrived {:?}, pending {:?}",
+        shown.arrived(),
+        shown.pending()
+    );
+}
+
+async fn send(client: &BridgeClient, room_id: &RoomId, body: &str) -> String {
+    let content = json!({ "msgtype": "m.text", "body": body });
+    client
+        .send(room_id, "m.room.message", &content)
+        .await
+        .unwrap()
+}
+
+/// Once shown, a message never goes away or shows twice.
+fn assert_steady(shown: &Shown, bodies: &[&str]) {
+    for body in bodies {
+        let counts: Vec<_> = shown
+            .seen
+            .iter()
+            .map(|now| now.iter().filter(|shown| shown == body).count())
+            .skip_while(|count| *count == 0)
+            .collect();
+        assert!(!counts.is_empty(), "{body} never showed");
+        assert!(
+            counts.iter().all(|count| *count == 1),
+            "{body} showed {counts:?} times"
+        );
+    }
+}
+
+async fn pair(server: &Homeserver) -> (BridgeClient, BridgeClient) {
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    (an, binh)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_wait_for_the_network_and_go_once_in_order() {
+    let mut server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let session = server.session("an", "AN1").await;
+    let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
+
+    for text in ["một", "hai", "ba"] {
+        send(&an, &room_id, text).await;
+    }
+    for shown in [&an_shown, &binh_shown] {
+        becomes("they arrive", shown, |shown| {
+            shown.arrived() == ["một", "hai", "ba"] && shown.pending.is_empty()
+        })
+        .await;
+    }
+    assert_steady(&*an_shown.lock().await, &["một", "hai", "ba"]);
+    let last = an_shown.lock().await.items.last().unwrap().event_id.clone();
+    reads(&binh, &room_id, &last, "ba").await;
+
+    server.stop();
+    eventually("the device is offline", || async {
+        *an.sync_state().borrow() == SyncState::Offline
+    })
+    .await;
+    for text in ["bốn", "năm", "sáu"] {
+        send(&an, &room_id, text).await;
+    }
+    becomes("they wait", &an_shown, |shown| {
+        shown.arrived() == ["một", "hai", "ba"]
+            && shown.pending()
+                == ["bốn", "năm", "sáu"].map(|body| (body.to_owned(), PendingState::Waiting))
+    })
+    .await;
+    server.start_again().await;
+    for shown in [&an_shown, &binh_shown] {
+        becomes("they go once online", shown, |shown| {
+            shown.arrived() == ["một", "hai", "ba", "bốn", "năm", "sáu"] && shown.pending.is_empty()
+        })
+        .await;
+    }
+    assert_steady(&*an_shown.lock().await, &["bốn", "năm", "sáu"]);
+
+    // The app is closed while a message waits, and opened again still offline.
+    server.stop();
+    send(&an, &room_id, "bảy").await;
+    drop(an);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let an = server.open("AN1", "store key").await.unwrap();
+    an.restore(session).await.unwrap();
+    let an_shown = timeline(&an, &room_id);
+    becomes("it is still there", &an_shown, |shown| {
+        shown.pending().iter().any(|(body, _)| body == "bảy")
+    })
+    .await;
+    server.start_again().await;
+    an.start_sync();
+    for shown in [&an_shown, &binh_shown] {
+        becomes("it goes too", shown, |shown| {
+            shown.pending.is_empty()
+                && shown.arrived().iter().filter(|body| *body == "bảy").count() == 1
+        })
+        .await;
+    }
+    assert_steady(&*an_shown.lock().await, &["bảy"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_message_holds_those_after_it_until_it_is_dropped() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
+
+    // A homeserver takes no event over 64 KB.
+    let long = "a".repeat(70_000);
+    let refused = send(&an, &room_id, &long).await;
+    send(&an, &room_id, "sau").await;
+    let held = |shown: &Shown| {
+        shown.pending()
+            == [
+                (long.clone(), PendingState::Failed),
+                ("sau".to_owned(), PendingState::Waiting),
+            ]
+    };
+    becomes("it failed", &an_shown, held).await;
+    an.retry(&room_id, &refused).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    becomes("it failed again", &an_shown, held).await;
+
+    assert!(an.cancel(&room_id, &refused).await.unwrap());
+    becomes("the next one goes", &binh_shown, |shown| {
+        shown.arrived() == ["sau"]
+    })
+    .await;
+    becomes("nothing is left", &an_shown, |shown| {
+        shown.pending.is_empty() && shown.arrived() == ["sau"]
+    })
+    .await;
+    assert!(!an.cancel(&room_id, &refused).await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_queued_from_an_unverified_device_or_in_clear() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let content = json!({ "msgtype": "m.text", "body": "không" });
+
+    let second = server.device("an", "AN2").await;
+    eventually("the second device knows the room", || async {
+        second.sdk().get_room(&room_id).is_some()
+    })
+    .await;
+    assert!(matches!(
+        second.send(&room_id, "m.room.message", &content).await,
+        Err(BridgeError::NotVerified)
+    ));
+
+    let clear = an.sdk().create_room(CreateRoom::new()).await.unwrap();
+    assert!(matches!(
+        an.send(clear.room_id(), "m.room.message", &content).await,
+        Err(BridgeError::RoomNotEncrypted)
+    ));
+    assert!(matches!(
+        an.send_file(clear.room_id(), "a.txt", "text/plain", vec![1])
+            .await,
+        Err(BridgeError::RoomNotEncrypted)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_arrives_encrypted_and_typing_is_told() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&binh, &room_id);
+
+    an.typing(&room_id, true).await.unwrap();
+    becomes("An types", &shown, |shown| {
+        shown.typing == ["@an:bridge.test"]
+    })
+    .await;
+    an.typing(&room_id, false).await.unwrap();
+    becomes("An stopped", &shown, |shown| shown.typing.is_empty()).await;
+
+    an.send_file(&room_id, "message.txt", "text/plain", b"xin".to_vec())
+        .await
+        .unwrap();
+    becomes("the file arrives", &shown, |shown| {
+        shown.items.iter().any(|item| {
+            item.is_encrypted
+                && matches!(&item.message, Some(Message::Content(event))
+                    if event["content"]["msgtype"] == "m.file"
+                        && event["content"]["body"] == "message.txt"
+                        && event["content"]["info"]["mimetype"] == "text/plain"
+                        && event["content"]["file"]["url"].as_str().is_some_and(|url| url.starts_with("mxc://bridge.test/")))
+        })
+    })
+    .await;
+}

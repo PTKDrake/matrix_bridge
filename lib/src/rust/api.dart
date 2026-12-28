@@ -8,10 +8,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
+  /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
+  Future<bool> cancel({required String roomId, required String transactionId});
+
   /// Returns the recovery key.
   Future<String> createIdentity();
 
@@ -83,6 +86,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String accessToken,
   });
 
+  /// Tries a message that failed again.
+  Future<void> retry({required String roomId, required String transactionId});
+
   /// The content of a state event with an empty state key, as JSON.
   Future<String?> roomState({
     required String roomId,
@@ -92,6 +98,22 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// The rooms of the account, starting with those in the store, until Dart stops listening. A device has one list:
   /// a new one ends the one before.
   Stream<MatrixRoomsUpdate> rooms({required MatrixRoomsRequest request});
+
+  /// Queues a message, its `content` as JSON, and returns its transaction ID. The timeline of the room tells what
+  /// becomes of it. It needs no network, and waits in the store for it, also while the app is closed.
+  Future<String> send({
+    required String roomId,
+    required String eventType,
+    required String content,
+  });
+
+  /// Queues a file as `send` does a message.
+  Future<String> sendFile({
+    required String roomId,
+    required String name,
+    required String mimeType,
+    required List<int> data,
+  });
 
   /// Returns the event ID.
   Future<String> sendText({required String roomId, required String body});
@@ -115,6 +137,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   Stream<MatrixTimelineUpdate> timeline({required String roomId});
 
   Future<MatrixTrust> trust();
+
+  /// Tells the others that the user types, for a few seconds: say it again while they do.
+  Future<void> typing({required String roomId, required bool isTyping});
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixIdentityReset>>
@@ -272,6 +297,50 @@ enum MatrixMessageState {
 
   /// A device its owner did not sign sent it.
   untrustedDevice,
+}
+
+/// A message of this device that the room does not have yet.
+class MatrixPendingMessage {
+  final String transactionId;
+  final PlatformInt64 createdAt;
+
+  /// Its `type` and `content`, as JSON.
+  final String event;
+  final MatrixPendingState state;
+
+  const MatrixPendingMessage({
+    required this.transactionId,
+    required this.createdAt,
+    required this.event,
+    required this.state,
+  });
+
+  @override
+  int get hashCode =>
+      transactionId.hashCode ^
+      createdAt.hashCode ^
+      event.hashCode ^
+      state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixPendingMessage &&
+          runtimeType == other.runtimeType &&
+          transactionId == other.transactionId &&
+          createdAt == other.createdAt &&
+          event == other.event &&
+          state == other.state;
+}
+
+enum MatrixPendingState {
+  sending,
+
+  /// For the network, or for a message before it that failed.
+  waiting,
+
+  /// The homeserver refused it, or it could not be encrypted: `retry` or `cancel` it. Those after it wait.
+  failed,
 }
 
 class MatrixReaction {
@@ -624,6 +693,9 @@ class MatrixTimelineUpdate {
   final int removed;
   final List<MatrixTimelineItem> items;
 
+  /// All that this device has yet to send, the oldest first. They come after the items.
+  final List<MatrixPendingMessage> pending;
+
   /// Who else is typing now.
   final List<String> typing;
 
@@ -635,6 +707,7 @@ class MatrixTimelineUpdate {
     required this.index,
     required this.removed,
     required this.items,
+    required this.pending,
     required this.typing,
     required this.wasCut,
   });
@@ -644,6 +717,7 @@ class MatrixTimelineUpdate {
       index.hashCode ^
       removed.hashCode ^
       items.hashCode ^
+      pending.hashCode ^
       typing.hashCode ^
       wasCut.hashCode;
 
@@ -655,6 +729,7 @@ class MatrixTimelineUpdate {
           index == other.index &&
           removed == other.removed &&
           items == other.items &&
+          pending == other.pending &&
           typing == other.typing &&
           wasCut == other.wasCut;
 }

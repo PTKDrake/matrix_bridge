@@ -81,22 +81,27 @@ require_exp = true
             ),
         )
         .unwrap();
-        let process = Command::new(binary)
-            .env("TUWUNEL_CONFIG", &config)
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
         let homeserver = Self {
-            process,
+            process: run(&binary, &config),
             data,
             url: format!("http://127.0.0.1:{port}"),
         };
+        homeserver.answers().await;
+        homeserver
+    }
+
+    /// After `stop`, as when the network is back.
+    pub async fn start_again(&mut self) {
+        let binary = std::env::var("TUWUNEL_BIN").unwrap();
+        self.process = run(&binary, &self.data.path().join("tuwunel.toml"));
+        self.answers().await;
+    }
+
+    async fn answers(&self) {
         eventually("the homeserver answers", || async {
-            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+            std::net::TcpStream::connect(self.url.trim_start_matches("http://")).is_ok()
         })
         .await;
-        homeserver
     }
 
     /// Logs a device in, as the backend of an app does, and returns what the backend gives the app.
@@ -146,6 +151,15 @@ require_exp = true
     pub fn store(&self, device_id: &str) -> std::path::PathBuf {
         self.data.path().join("devices").join(device_id)
     }
+}
+
+fn run(binary: &str, config: &std::path::Path) -> Child {
+    Command::new(binary)
+        .env("TUWUNEL_CONFIG", config)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap()
 }
 
 impl Homeserver {
