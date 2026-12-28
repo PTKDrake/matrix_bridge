@@ -1,4 +1,5 @@
-//! What a user does to a message that is there: reacting to it, taking it back, and hiding it for themselves.
+//! What a user does to a message that is there, and waits for: editing it, reacting to it, taking it back, hiding it
+//! for themselves, pinning it.
 
 use std::time::Duration;
 
@@ -10,8 +11,12 @@ use matrix_sdk::{
             config::{get_room_account_data, set_room_account_data},
             message::send_message_event,
             redact::redact_event,
+            state::send_state_event,
         },
-        events::{RoomAccountDataEventType, reaction::ReactionEventContent, relation::Annotation},
+        events::{
+            MessageLikeEventType, RoomAccountDataEventType, StateEventType,
+            reaction::ReactionEventContent, relation::Annotation,
+        },
         serde::Raw,
     },
 };
@@ -30,6 +35,58 @@ fn soon() -> RequestConfig {
 }
 
 impl BridgeClient {
+    /// Sends a message at once, past the queue of `send`, and returns its event ID; no pending message tells of it.
+    /// Refuses what `send` does. After a failure the room may have it all the same: trying again with the same
+    /// `transaction_id`, on this device, never sends it twice.
+    pub async fn send_now(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+        content: &Value,
+        transaction_id: &str,
+    ) -> Result<String> {
+        if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
+            return Err(BridgeError::NeverEncrypted);
+        }
+        let room = {
+            let _gate = self.sending_gate.lock().await;
+            self.writable_room(room_id).await?
+        };
+        // The keys of the room may have to go to every device in it first.
+        let sent = tokio::time::timeout(
+            Duration::from_secs(60),
+            room.send_raw(event_type, content.clone())
+                .with_transaction_id(<&TransactionId>::from(transaction_id))
+                .with_request_config(soon()),
+        )
+        .await
+        .map_err(sdk)?
+        .map_err(sdk)?;
+        Ok(sent.response.event_id.to_string())
+    }
+
+    /// Replaces the state event with an empty state key; `room_state` has it after the next sync. State is never
+    /// encrypted.
+    pub async fn set_room_state(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+        content: &Value,
+    ) -> Result<()> {
+        let request = send_state_event::v3::Request::new_raw(
+            room_id.to_owned(),
+            StateEventType::from(event_type),
+            String::new(),
+            Raw::from_json(to_raw_value(content).map_err(sdk)?),
+        );
+        self.client
+            .send(request)
+            .with_request_config(soon())
+            .await
+            .map_err(sdk)?;
+        Ok(())
+    }
+
     /// Reacts to a message with `key`, in clear as every Matrix client does: the homeserver sees the reaction. Returns
     /// its event ID, with which `redact` removes it.
     pub async fn react(&self, room_id: &RoomId, event_id: &EventId, key: &str) -> Result<String> {

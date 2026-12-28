@@ -98,6 +98,9 @@ pub struct RoomMember {
     /// When their membership last changed.
     pub since: Option<u64>,
     pub is_invited: bool,
+    /// What they may do is what the `m.room.power_levels` of the room ask at most this for; `i64::MAX` for who made
+    /// a room whose version gives them everything.
+    pub power_level: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -404,6 +407,12 @@ async fn summarize(room: &Room, request: &RoomsRequest) -> Result<RoomSummary> {
             avatar_url: member.avatar_url().map(ToString::to_string),
             since,
             is_invited: RoomMemberships::INVITE.matches(member.membership()),
+            power_level: match member.power_level() {
+                matrix_sdk::ruma::events::room::power_levels::UserPowerLevel::Int(level) => {
+                    level.into()
+                }
+                _ => i64::MAX,
+            },
         });
     }
     // The store gives them in no order of its own, and a summary is compared with the one before.

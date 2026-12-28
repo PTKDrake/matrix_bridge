@@ -191,7 +191,7 @@ impl BridgeClient {
     }
 
     /// The room, with its queue ready. To be called with the `sending_gate`.
-    async fn writable_room(&self, room_id: &RoomId) -> Result<Room> {
+    pub(crate) async fn writable_room(&self, room_id: &RoomId) -> Result<Room> {
         self.require_known_verified().await?;
         let room = self.room(room_id)?;
         if room.state() != RoomState::Joined {

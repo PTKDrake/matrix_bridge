@@ -186,6 +186,16 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     String? replyTo,
   });
 
+  /// Sends a message at once, past the queue of `send`, and returns its event ID; no pending message tells of it.
+  /// `content` is a JSON object. Refuses what `send` does. After a failure the room may have it all the same: trying
+  /// again with the same `transaction_id`, on this device, never sends it twice.
+  Future<String> sendNow({
+    required String roomId,
+    required String eventType,
+    required String content,
+    required String transactionId,
+  });
+
   /// Returns the event ID.
   Future<String> sendText({required String roomId, required String body});
 
@@ -197,6 +207,14 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Replaces one piece of account data of a room with a JSON object. `rooms` has it after the next sync.
   Future<void> setRoomAccountData({
+    required String roomId,
+    required String eventType,
+    required String content,
+  });
+
+  /// Replaces the state event with an empty state key; `room_state` has it after the next sync. `content` is a JSON
+  /// object. State is never encrypted.
+  Future<void> setRoomState({
     required String roomId,
     required String eventType,
     required String content,
@@ -557,12 +575,17 @@ class MatrixRoomMember {
   final PlatformInt64? since;
   final bool isInvited;
 
+  /// What they may do is what the `m.room.power_levels` of the room ask at most this for; the largest integer for
+  /// who made a room whose version gives them everything.
+  final PlatformInt64 powerLevel;
+
   const MatrixRoomMember({
     required this.userId,
     this.displayName,
     this.avatarUrl,
     this.since,
     required this.isInvited,
+    required this.powerLevel,
   });
 
   @override
@@ -571,7 +594,8 @@ class MatrixRoomMember {
       displayName.hashCode ^
       avatarUrl.hashCode ^
       since.hashCode ^
-      isInvited.hashCode;
+      isInvited.hashCode ^
+      powerLevel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -582,7 +606,8 @@ class MatrixRoomMember {
           displayName == other.displayName &&
           avatarUrl == other.avatarUrl &&
           since == other.since &&
-          isInvited == other.isInvited;
+          isInvited == other.isInvited &&
+          powerLevel == other.powerLevel;
 }
 
 class MatrixRoomSummary {
