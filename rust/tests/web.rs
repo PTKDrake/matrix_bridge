@@ -5,7 +5,10 @@ mod support;
 use std::process::Stdio;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use matrix_bridge::{BridgeClient, DeviceTrust, SignedToDevice, matrix_sdk::ruma::RoomId};
+use matrix_bridge::{
+    BridgeClient, DeviceTrust, SignedToDevice,
+    matrix_sdk::ruma::{RoomId, UserId},
+};
 use serde_json::{Value, json};
 use support::{Homeserver, encrypted_room, eventually, read, reads};
 use tokio::{
@@ -396,5 +399,27 @@ async fn messages_from_a_device_its_owner_did_not_sign_never_reach_the_app() {
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     while let Ok(message) = messages.try_recv() {
         assert_ne!(message.sender, "@chi:bridge.test", "{message:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_web_reads_the_first_message_of_the_app() {
+    let server = Homeserver::start().await;
+    let app = server.device("an", "APP1").await;
+    app.create_identity().await.unwrap();
+    for round in 0..5 {
+        let user = format!("binh{round}");
+        let web = Web::start(&server, &user, "WEB1").await;
+        web.call("createIdentity", json!({})).await;
+        let user_id = UserId::parse(format!(
+            "@{user}:{}",
+            app.sdk().user_id().unwrap().server_name()
+        ));
+        let room = app
+            .open_direct_room(&user_id.unwrap(), &format!("dm_an_{user}"), &json!({}))
+            .await
+            .unwrap();
+        let first = app.send_text(&room, "chào").await.unwrap();
+        web.reads(room.as_str(), &first, "chào").await;
     }
 }

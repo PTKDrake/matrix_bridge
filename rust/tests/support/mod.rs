@@ -211,6 +211,7 @@ where
 }
 
 /// Creates an encrypted room and waits until `other` has joined it.
+#[allow(dead_code)] // `tests/direct.rs` has the client make its rooms.
 pub async fn encrypted_room(owner: &BridgeClient, other: &BridgeClient) -> OwnedRoomId {
     let mut request = CreateRoom::new();
     let encryption = InitialStateEvent::with_empty_state_key(
@@ -229,6 +230,7 @@ pub async fn encrypted_room(owner: &BridgeClient, other: &BridgeClient) -> Owned
     room_id
 }
 
+#[allow(dead_code)] // As above.
 pub async fn invite(owner: &BridgeClient, other: &BridgeClient, room_id: &RoomId) {
     let user_id: &UserId = other.sdk().user_id().unwrap();
     let room = owner.sdk().get_room(room_id).unwrap();

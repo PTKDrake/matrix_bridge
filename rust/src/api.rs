@@ -331,6 +331,24 @@ impl MatrixDevice {
         Ok(self.client().join(&room_id).await?)
     }
 
+    /// Opens the encrypted room of the user and `user_id` that has the alias `#alias_name` on this homeserver, and
+    /// creates it when there is none, with `power_levels`, JSON, over the default ones. Two devices that do this at once
+    /// get one room, and after an error it can be called again. A message sent once it answers reaches both.
+    pub async fn open_direct_room(
+        &self,
+        user_id: String,
+        alias_name: String,
+        power_levels: String,
+    ) -> Answer<String> {
+        let user_id = UserId::parse(user_id).map_err(invalid)?;
+        let power_levels = serde_json::from_str(&power_levels).map_err(invalid)?;
+        Ok(self
+            .client()
+            .open_direct_room(&user_id, &alias_name, &power_levels)
+            .await?
+            .to_string())
+    }
+
     /// The content of a state event with an empty state key, as JSON.
     pub async fn room_state(&self, room_id: String, event_type: String) -> Answer<Option<String>> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;

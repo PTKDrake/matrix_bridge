@@ -80,6 +80,15 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     storeKey: storeKey,
   );
 
+  /// Opens the encrypted room of the user and `user_id` that has the alias `#alias_name` on this homeserver, and
+  /// creates it when there is none, with `power_levels`, JSON, over the default ones. Two devices that do this at once
+  /// get one room, and after an error it can be called again. A message sent once it answers reaches both.
+  Future<String> openDirectRoom({
+    required String userId,
+    required String aliasName,
+    required String powerLevels,
+  });
+
   Future<void> recover({required String recoveryKey});
 
   Future<MatrixVerification> requestVerification();
