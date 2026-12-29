@@ -3,7 +3,7 @@
 
 use futures_util::{
     StreamExt,
-    stream::{self, BoxStream, select},
+    stream::{self, select},
 };
 use matrix_sdk::{
     Room, RoomMemberships,
@@ -24,11 +24,11 @@ impl BridgeClient {
         changed_identities(&self.room(room_id)?).await
     }
 
-    /// `changed_identities` of a room, now and after every change.
+    /// `changed_identities` of a room, now and after every change, until this client or the receiver is dropped.
     pub async fn identity_changes(
         &self,
         room_id: &RoomId,
-    ) -> Result<BoxStream<'static, Vec<String>>> {
+    ) -> Result<mpsc::UnboundedReceiver<Vec<String>>> {
         let room = self.room(room_id)?;
         let encryption = self.client.encryption();
         let identities = encryption.user_identities_stream().await.map_err(sdk)?;
@@ -44,7 +44,7 @@ impl BridgeClient {
         });
         let changes = select(identities.map(|_| ()).boxed(), members.boxed());
         let mut last = None;
-        Ok(stream::once(async {})
+        let told = stream::once(async {})
             .chain(changes)
             .then(move |()| {
                 let room = room.clone();
@@ -59,8 +59,8 @@ impl BridgeClient {
                     last.clone_from(&news);
                 }
                 std::future::ready(news)
-            })
-            .boxed())
+            });
+        Ok(self.watch(told))
     }
 
     /// Accepts the identity a person has now, so messages go to them again.
