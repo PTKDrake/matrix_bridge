@@ -278,12 +278,15 @@ impl VerificationFlow {
     }
 
     /// The bytes of the QR code this device shows: one for the whole verification, as the SDK ends one that makes a
-    /// second code. For a new code, ask for a new verification.
+    /// second code. For a new code, ask for a new verification. Fails
+    /// once this device scanned the other code instead.
     pub async fn show_qr(&self) -> Result<(Vec<u8>, QrFlow)> {
         let mut made = self.codes.made.lock().await;
+        if made.scanned.is_some() {
+            return Err(scanned_instead());
+        }
         let qr = match made.shown.clone() {
             Some(qr) => qr,
-            None if made.scanned.is_some() => return Err(scanned_instead()),
             None => {
                 let shown = self.request.generate_qr_code().await.map_err(sdk)?;
                 let qr = shown.ok_or(BridgeError::UnsupportedVerification)?;
@@ -346,10 +349,18 @@ pub struct QrFlow {
 }
 
 impl QrFlow {
-    /// Waits until the other device has scanned the code of this one; the user then confirms it.
+    /// Waits until the other device has scanned the code of this one; the user then confirms it. Returns as well when
+    /// that was confirmed already, as by another part of the app.
     pub async fn scanned(&self) -> Result<()> {
-        self.wait(|state| matches!(state, QrVerificationState::Scanned))
-            .await
+        self.wait(|state| {
+            matches!(
+                state,
+                QrVerificationState::Scanned
+                    | QrVerificationState::Confirmed
+                    | QrVerificationState::Done { .. }
+            )
+        })
+        .await
     }
 
     /// Ends the verification when the other device cannot be told, as it cannot be told twice.

@@ -391,10 +391,17 @@ async fn a_request_accepted_twice_has_one_code() {
     assert_eq!(first, second);
 
     let scanned = new_flow.scan_qr(&first).await.unwrap();
-    also_shown.scanned().await.unwrap();
+    shown.scanned().await.unwrap();
     shown.confirm().await.unwrap();
-    scanned.done().await.unwrap();
-    also_shown.done().await.unwrap();
+    // The other part may ask only now, or once all is done.
+    for _ in 0..2 {
+        tokio::time::timeout(std::time::Duration::from_secs(20), also_shown.scanned())
+            .await
+            .expect("it was scanned")
+            .unwrap();
+        scanned.done().await.unwrap();
+        also_shown.done().await.unwrap();
+    }
     by_late.ended().await.unwrap();
 
     // One that was declined cannot be accepted any more.
@@ -454,6 +461,11 @@ async fn a_device_that_shows_a_code_can_scan_the_other_one_instead() {
     let (code, shown) = old_flow.show_qr().await.unwrap();
     let scanned = new_flow.scan_qr(&code).await.unwrap();
     assert!(unused.scanned().await.is_err());
+    // As when the screen is built again: the code from before is of no use now.
+    assert!(matches!(
+        new_flow.show_qr().await,
+        Err(BridgeError::VerificationCancelled(_))
+    ));
     shown.scanned().await.unwrap();
     shown.confirm().await.unwrap();
     scanned.done().await.unwrap();
