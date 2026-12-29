@@ -92,7 +92,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   });
 
   /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
-  /// private keys of the identity.
+  /// private keys of the identity or of the key backup.
   Future<String> newRecoveryKey();
 
   /// A message a push announced, waiting a few seconds for its key if this device has none yet.
