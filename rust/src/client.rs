@@ -556,7 +556,6 @@ impl BridgeClient {
     pub async fn reset_identity(&self) -> Result<IdentityReset> {
         self.without_sync(async {
             self.trust().await?;
-            // The SDK also has a reset that begins with deleting the backup, before the homeserver agreed.
             let handle = self
                 .client
                 .encryption()
