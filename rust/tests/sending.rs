@@ -3,12 +3,12 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use matrix_bridge::{
-    BridgeClient, BridgeError, ClientConfig, DeviceTrust, Draft, Message, PendingMessage,
-    PendingState, SyncState, TimelineItem,
+    BridgeClient, BridgeError, ClientConfig, DeviceTrust, Draft, FileThumbnail, Message,
+    OutgoingFile, PendingMessage, PendingState, SyncState, TimelineItem,
     matrix_sdk::ruma::{RoomId, api::client::room::create_room::v3::Request as CreateRoom},
 };
 use serde_json::{Value, json};
-use support::{Homeserver, encrypted_room, eventually, reads};
+use support::{Homeserver, encrypted_room, eventually, file, reads};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -18,6 +18,8 @@ struct Shown {
     typing: Vec<String>,
     /// The messages after each update, with what is pending.
     seen: Vec<Vec<String>>,
+    /// How much of a file was uploaded, after each update that told it.
+    uploaded: Vec<u8>,
 }
 
 impl Shown {
@@ -54,6 +56,9 @@ fn timeline(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Shown>> {
             shown.items.splice(update.index..end, update.items);
             shown.pending = update.pending;
             shown.typing = update.typing;
+            let uploaded = shown.pending.iter().filter_map(|message| message.uploaded);
+            let uploaded: Vec<_> = uploaded.collect();
+            shown.uploaded.extend(uploaded);
             let mut now = shown.arrived();
             now.extend(shown.pending().into_iter().map(|(body, _)| body));
             shown.seen.push(now);
@@ -240,9 +245,7 @@ async fn a_refused_message_holds_those_after_it_until_it_is_dropped() {
     let refused = an
         .send_file(
             &room_id,
-            "lớn.bin",
-            "application/octet-stream",
-            vec![0; 30 << 20],
+            file("lớn.bin", "application/octet-stream", vec![0; 30 << 20]),
             None,
         )
         .await
@@ -293,7 +296,7 @@ async fn nothing_is_queued_from_an_unverified_device_or_in_clear() {
         Err(BridgeError::RoomNotEncrypted)
     ));
     assert!(matches!(
-        an.send_file(clear.room_id(), "a.txt", "text/plain", vec![1], None)
+        an.send_file(clear.room_id(), file("a.txt", "text/plain", vec![1]), None)
             .await,
         Err(BridgeError::RoomNotEncrypted)
     ));
@@ -320,7 +323,7 @@ async fn nothing_is_queued_while_the_identity_is_unfinished() {
         ));
         assert!(matches!(
             first
-                .send_file(&room_id, "a.txt", "text/plain", vec![1], None)
+                .send_file(&room_id, file("a.txt", "text/plain", vec![1]), None)
                 .await,
             Err(BridgeError::NotVerified)
         ));
@@ -382,7 +385,7 @@ async fn queues_after_a_restart(has_note: bool) {
     let content = json!({ "msgtype": "m.text", "body": "treo" });
     let queued = async {
         an.send(&room_id, "m.room.message", &content).await.unwrap();
-        an.send_file(&room_id, "a.txt", "text/plain", vec![1], None)
+        an.send_file(&room_id, file("a.txt", "text/plain", vec![1]), None)
             .await
             .unwrap();
     };
@@ -407,7 +410,7 @@ async fn files_and_texts_keep_their_order() {
     let messages = async || {
         for body in bodies {
             if body.ends_with(".txt") {
-                an.send_file(&room_id, body, "text/plain", b"xin".to_vec(), None)
+                an.send_file(&room_id, file(body, "text/plain", b"xin".to_vec()), None)
                     .await
                     .unwrap();
             } else {
@@ -459,9 +462,13 @@ async fn a_file_arrives_encrypted_and_typing_is_told() {
     an.typing(&room_id, false).await.unwrap();
     becomes("An stopped", &shown, |shown| shown.typing.is_empty()).await;
 
-    an.send_file(&room_id, "message.txt", "text/plain", b"xin".to_vec(), None)
-        .await
-        .unwrap();
+    an.send_file(
+        &room_id,
+        file("message.txt", "text/plain", b"xin".to_vec()),
+        None,
+    )
+    .await
+    .unwrap();
     becomes("the file arrives", &shown, |shown| {
         shown.items.iter().any(|item| {
             item.is_encrypted
@@ -492,9 +499,7 @@ async fn a_file_answers_a_message_also_without_network() {
         Duration::from_secs(5),
         an.send_file(
             &room_id,
-            "a.txt",
-            "text/plain",
-            b"xin".to_vec(),
+            file("a.txt", "text/plain", b"xin".to_vec()),
             Some(question.clone()),
         ),
     )
@@ -536,4 +541,102 @@ async fn a_file_inside_a_message_is_read_with_its_key_only() {
     assert_eq!(binh.download_encrypted(file).await.unwrap(), picture);
     let failed = tokio::time::timeout(Duration::from_secs(90), an.upload_encrypted(picture));
     assert!(failed.await.unwrap().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_and_a_video_tell_what_they_are() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
+    // As the configuration of the homeserver says.
+    assert_eq!(an.max_upload_size().await.unwrap(), 24 << 20);
+
+    let (picture, small) = (vec![7; 20 << 20], vec![1, 2, 3]);
+    let thumbnail = Some(FileThumbnail {
+        mime_type: "image/webp".to_owned(),
+        data: small.clone(),
+        size: (800, 600),
+    });
+    an.send_file(
+        &room_id,
+        OutgoingFile {
+            size: Some((4000, 3000)),
+            thumbnail: thumbnail.clone(),
+            ..file("ảnh.jpg", "image/jpeg", picture.clone())
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    an.send_file(
+        &room_id,
+        OutgoingFile {
+            size: Some((1920, 1080)),
+            duration: Some(Duration::from_millis(61_500)),
+            thumbnail,
+            ..file("phim.mp4", "video/mp4", vec![9; 1000])
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    // The app cannot make a thumbnail of everything.
+    an.send_file(&room_id, file("lạ.mkv", "video/x-matroska", vec![5]), None)
+        .await
+        .unwrap();
+
+    for shown in [&an_shown, &binh_shown] {
+        becomes("they arrive", shown, |shown| {
+            shown.arrived() == ["ảnh.jpg", "phim.mp4", "lạ.mkv"] && shown.pending.is_empty()
+        })
+        .await;
+    }
+    assert_steady(&*an_shown.lock().await, &["ảnh.jpg", "phim.mp4", "lạ.mkv"]);
+    assert!(an_shown.lock().await.uploaded.contains(&100));
+
+    let contents: Vec<Value> = {
+        let shown = binh_shown.lock().await;
+        let contents = shown.items.iter().filter_map(|item| match &item.message {
+            Some(Message::Content(event)) => Some(event["content"].clone()),
+            _ => None,
+        });
+        contents
+            .filter(|content| content["file"].is_object())
+            .collect()
+    };
+    let [image, video, unknown] = contents.as_slice() else {
+        panic!("{contents:?}");
+    };
+    assert_eq!(image["msgtype"], "m.image");
+    let info = &image["info"];
+    assert_eq!(
+        (&info["w"], &info["h"], &info["size"], &info["mimetype"]),
+        (
+            &json!(4000),
+            &json!(3000),
+            &json!(20 << 20),
+            &json!("image/jpeg")
+        )
+    );
+    assert_eq!(
+        info["thumbnail_info"],
+        json!({ "w": 800, "h": 600, "size": 3, "mimetype": "image/webp" })
+    );
+    let original = binh.download_encrypted(image["file"].clone()).await;
+    assert!(original.unwrap() == picture);
+    let thumbnail = binh
+        .download_encrypted(info["thumbnail_file"].clone())
+        .await;
+    assert_eq!(thumbnail.unwrap(), small);
+
+    assert_eq!(video["msgtype"], "m.video");
+    let info = &video["info"];
+    assert_eq!(
+        (&info["w"], &info["h"], &info["duration"]),
+        (&json!(1920), &json!(1080), &json!(61_500))
+    );
+    assert!(info["thumbnail_file"].is_object());
+    assert_eq!(unknown["msgtype"], "m.video");
+    assert!(unknown["info"]["thumbnail_file"].is_null());
 }

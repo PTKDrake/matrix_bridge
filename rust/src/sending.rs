@@ -9,23 +9,28 @@ use std::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, ComposerDraft, ComposerDraftType, Room, RoomState,
-    attachment::AttachmentConfig,
+    attachment::{
+        AttachmentConfig, AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo,
+        BaseVideoInfo, Thumbnail,
+    },
     deserialized_responses::TimelineEvent,
     room::reply::{EnforceThread, Reply},
     ruma::{
-        OwnedEventId, OwnedTransactionId, RoomId,
+        OwnedEventId, OwnedTransactionId, RoomId, UInt,
         api::client::typing::create_typing_event::v3 as typing,
         events::{AnyMessageLikeEventContent, MessageLikeEventType, room::message::AddMentions},
         serde::Raw,
     },
-    send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendHandle},
+    send_queue::{AbstractProgress, LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendHandle},
 };
 use matrix_sdk_base::store::QueuedRequestKind;
+use mime::Mime;
 use serde_json::{Value, json};
 use tokio::{
     sync::{
         Mutex,
-        broadcast::{Receiver, error::RecvError, error::TryRecvError},
+        broadcast::{Receiver, error::RecvError},
+        mpsc::{self, UnboundedReceiver, UnboundedSender},
         watch,
     },
     time::{Instant, sleep_until},
@@ -50,6 +55,62 @@ pub struct Draft {
     pub html: Option<String>,
 }
 
+/// A file to send, with what the app knows of it: the homeserver only sees it encrypted, so nobody else can tell.
+#[derive(Debug, Clone, Default)]
+pub struct OutgoingFile {
+    pub name: String,
+    /// Tells whether the message is of a picture, a video, a sound or another file.
+    pub mime_type: String,
+    pub data: Vec<u8>,
+    /// Of a picture or a video, in pixels.
+    pub size: Option<(u32, u32)>,
+    /// Of a video or a sound.
+    pub duration: Option<Duration>,
+    /// A smaller picture to show before the file is loaded, for a picture or a video.
+    pub thumbnail: Option<FileThumbnail>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileThumbnail {
+    pub mime_type: String,
+    pub data: Vec<u8>,
+    pub size: (u32, u32),
+}
+
+impl OutgoingFile {
+    fn info(&self, mime_type: &Mime) -> AttachmentInfo {
+        let size = Some(byte_count(&self.data));
+        let width = self.size.map(|(width, _)| width.into());
+        let height = self.size.map(|(_, height)| height.into());
+        let duration = self.duration;
+        match mime_type.type_() {
+            mime::IMAGE => AttachmentInfo::Image(BaseImageInfo {
+                size,
+                width,
+                height,
+                ..BaseImageInfo::default()
+            }),
+            mime::VIDEO => AttachmentInfo::Video(BaseVideoInfo {
+                size,
+                width,
+                height,
+                duration,
+                ..BaseVideoInfo::default()
+            }),
+            mime::AUDIO => AttachmentInfo::Audio(BaseAudioInfo {
+                size,
+                duration,
+                ..BaseAudioInfo::default()
+            }),
+            _ => AttachmentInfo::File(BaseFileInfo { size }),
+        }
+    }
+}
+
+fn byte_count(data: &[u8]) -> UInt {
+    UInt::new_saturating(data.len() as u64)
+}
+
 /// A message of this device that the room does not have yet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingMessage {
@@ -59,6 +120,8 @@ pub struct PendingMessage {
     /// Its `type` and `content`.
     pub event: Value,
     pub state: PendingState,
+    /// How much of a file is uploaded, in percent, once that began. The message itself goes after it.
+    pub uploaded: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,28 +164,48 @@ impl BridgeClient {
 
     /// Queues a file as `send` does a message. The store keeps it until it is uploaded. With `reply_to` it answers a
     /// message, whose sender it mentions; that message must be known to the device or, with network, the homeserver.
+    ///
+    /// One over `max_upload_size` is refused only once it is uploaded, and holds those after it: check before.
     pub async fn send_file(
         &self,
         room_id: &RoomId,
-        name: &str,
-        mime_type: &str,
-        data: Vec<u8>,
+        file: OutgoingFile,
         reply_to: Option<OwnedEventId>,
     ) -> Result<String> {
         let _gate = self.sending_gate.lock().await;
         let room = self.writable_room(room_id).await?;
-        let mime_type = mime_type.parse().map_err(sdk)?;
+        let mime_type: Mime = file.mime_type.parse().map_err(sdk)?;
+        let info = file.info(&mime_type);
+        let thumbnail = match file.thumbnail {
+            Some(thumbnail) => Some(Thumbnail {
+                size: byte_count(&thumbnail.data),
+                content_type: thumbnail.mime_type.parse().map_err(sdk)?,
+                width: thumbnail.size.0.into(),
+                height: thumbnail.size.1.into(),
+                data: thumbnail.data,
+            }),
+            None => None,
+        };
         let queue = room.send_queue();
-        let config = AttachmentConfig::new().reply(reply_to.map(|event_id| Reply {
-            event_id,
-            enforce_thread: EnforceThread::Unthreaded,
-            add_mentions: AddMentions::Yes,
-        }));
+        let config = AttachmentConfig::new()
+            .info(info)
+            .thumbnail(thumbnail)
+            .reply(reply_to.map(|event_id| Reply {
+                event_id,
+                enforce_thread: EnforceThread::Unthreaded,
+                add_mentions: AddMentions::Yes,
+            }));
         // Boxed, as its type is too deep for the compiler.
-        let handle = Box::pin(queue.send_attachment(name, mime_type, data, config))
+        let handle = Box::pin(queue.send_attachment(file.name, mime_type, file.data, config))
             .await
             .map_err(sdk)?;
         Ok(handle.transaction_id().to_string())
+    }
+
+    /// The size of the largest file the homeserver takes, in bytes. It needs the network once.
+    pub async fn max_upload_size(&self) -> Result<u64> {
+        let size = self.client.load_or_fetch_max_upload_size().await;
+        Ok(size.map_err(sdk)?.into())
     }
 
     /// Tries a message that failed again. One that is no longer pending is left alone.
@@ -240,6 +323,7 @@ pub(crate) async fn keep_sending(
     mut sync_state: watch::Receiver<SyncState>,
 ) {
     let mut errors = client.send_queue().subscribe_errors();
+    client.send_queue().enable_upload_progress(true);
     let encryption = client.encryption();
     let Ok(identities) = encryption.user_identities_stream().await else {
         return;
@@ -304,32 +388,82 @@ async fn update_queues(client: &Client, gate: &Mutex<()>, is_online: bool) {
 /// stays until then, so it is always in one of the two.
 pub(crate) struct Outbox {
     room: Room,
-    updates: Receiver<RoomSendQueueUpdate>,
+    updates: UnboundedReceiver<QueueUpdate>,
     pending: Vec<PendingMessage>,
     /// The transaction IDs of the events it sent.
     sent: HashMap<String, String>,
     cancelled: HashSet<String>,
+    /// How much of the file of each transaction is uploaded, in percent.
+    uploaded: HashMap<String, u8>,
+}
+
+type QueueUpdate = std::result::Result<RoomSendQueueUpdate, RecvError>;
+
+/// Hands the updates of a queue on. The SDK tells of every few kilobytes of a file and keeps only the latest updates, so
+/// while the store is read those that tell more could be lost: only each new percent is handed on.
+async fn forward(mut updates: Receiver<RoomSendQueueUpdate>, to: UnboundedSender<QueueUpdate>) {
+    let mut uploaded = HashMap::new();
+    loop {
+        let update = tokio::select! {
+            update = updates.recv() => update,
+            () = to.closed() => return,
+        };
+        if let Ok(RoomSendQueueUpdate::MediaUpload {
+            related_to,
+            file: None,
+            progress,
+            ..
+        }) = &update
+        {
+            let percent = percent(*progress);
+            if uploaded.insert(related_to.clone(), percent) == Some(percent) {
+                continue;
+            }
+        }
+        let is_closed = matches!(update, Err(RecvError::Closed));
+        if to.send(update).is_err() || is_closed {
+            return;
+        }
+    }
+}
+
+/// The SDK does not know the total at first.
+fn percent(progress: AbstractProgress) -> u8 {
+    let percent = (progress.current * 100).checked_div(progress.total);
+    percent.map_or(0, |percent| percent.min(100) as u8)
+}
+
+/// What an update of the queue means for what is pending.
+#[derive(PartialEq, Eq)]
+enum Noted {
+    Queue,
+    /// More of a file is uploaded; what is in the queue stays the same.
+    Progress,
+    Closed,
 }
 
 impl Outbox {
     pub(crate) async fn open(room: Room) -> Result<Self> {
         let (_, updates) = room.send_queue().subscribe().await.map_err(sdk)?;
+        let (sender, receiver) = mpsc::unbounded_channel();
+        tokio::spawn(forward(updates, sender));
         Ok(Self {
             room,
-            updates,
+            updates: receiver,
             pending: Vec::new(),
             sent: HashMap::new(),
             cancelled: HashSet::new(),
+            uploaded: HashMap::new(),
         })
     }
 
     /// Waits until something may have changed. False when the client is closing.
     pub(crate) async fn changed(&mut self) -> bool {
         let update = self.updates.recv().await;
-        self.note(update)
+        self.note(update.unwrap_or(Err(RecvError::Closed))) != Noted::Closed
     }
 
-    fn note(&mut self, update: std::result::Result<RoomSendQueueUpdate, RecvError>) -> bool {
+    fn note(&mut self, update: std::result::Result<RoomSendQueueUpdate, RecvError>) -> Noted {
         match update {
             Ok(RoomSendQueueUpdate::SentEvent {
                 transaction_id,
@@ -341,24 +475,35 @@ impl Outbox {
             Ok(RoomSendQueueUpdate::CancelledLocalEvent { transaction_id }) => {
                 self.cancelled.insert(transaction_id.to_string());
             }
+            Ok(RoomSendQueueUpdate::MediaUpload {
+                related_to,
+                file,
+                progress,
+                ..
+            }) => {
+                self.uploaded
+                    .insert(related_to.to_string(), percent(progress));
+                if file.is_none() {
+                    return Noted::Progress;
+                }
+            }
             Ok(_) => {}
             // What became of them was missed; the queue tells which are left.
             Err(RecvError::Lagged(_)) => self.pending.clear(),
-            Err(RecvError::Closed) => return false,
+            Err(RecvError::Closed) => return Noted::Closed,
         }
-        true
+        Noted::Queue
     }
 
-    /// Notes the updates that are there already. Tells whether there were any.
+    /// Notes the updates that are there already. Tells whether the queue changed.
     fn note_waiting(&mut self) -> bool {
         let mut any = false;
         loop {
-            match self.updates.try_recv() {
-                Ok(update) => self.note(Ok(update)),
-                Err(TryRecvError::Lagged(missed)) => self.note(Err(RecvError::Lagged(missed))),
-                Err(TryRecvError::Empty | TryRecvError::Closed) => return any,
+            let Ok(update) = self.updates.try_recv() else {
+                return any;
             };
-            any = true;
+            let noted = self.note(update);
+            any |= noted == Noted::Queue;
         }
     }
 
@@ -406,6 +551,11 @@ impl Outbox {
             all.retain(|message| !arrived.contains(&message.transaction_id));
         }
         self.cancelled.clear();
+        for message in &mut all {
+            message.uploaded = self.uploaded.get(&message.transaction_id).copied();
+        }
+        self.uploaded
+            .retain(|id, _| all.iter().any(|message| message.transaction_id == *id));
         self.pending.clone_from(&all);
         Ok(all)
     }
@@ -466,7 +616,65 @@ fn pending(echoes: Vec<LocalEcho>, is_enabled: bool) -> Vec<PendingMessage> {
                 created_at: send_handle.created_at.get().into(),
                 event: json!({ "type": event_type, "content": content }),
                 state,
+                uploaded: None,
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::{OwnedEventId, OwnedTransactionId};
+    use tokio::sync::{broadcast, mpsc};
+
+    use super::{AbstractProgress, RoomSendQueueUpdate, forward, percent};
+
+    #[tokio::test]
+    async fn a_large_upload_does_not_push_other_updates_out() {
+        let (sender, updates) = broadcast::channel(32);
+        let (to, mut told) = mpsc::unbounded_channel();
+        let forwarding = tokio::spawn(forward(updates, to));
+        let id = OwnedTransactionId::from("a");
+        for current in 0..=5000 {
+            let progress = AbstractProgress {
+                current,
+                total: 5000,
+            };
+            let update = RoomSendQueueUpdate::MediaUpload {
+                related_to: id.clone(),
+                file: None,
+                index: 0,
+                progress,
+            };
+            sender.send(update).unwrap();
+            if current == 10 {
+                let sent = RoomSendQueueUpdate::SentEvent {
+                    transaction_id: id.clone(),
+                    event_id: OwnedEventId::try_from("$a").unwrap(),
+                };
+                sender.send(sent).unwrap();
+            }
+            tokio::task::yield_now().await;
+        }
+        // Nobody read them meanwhile.
+        let (mut percents, mut sent) = (Vec::new(), 0);
+        while let Ok(update) = told.try_recv() {
+            match update.unwrap() {
+                RoomSendQueueUpdate::MediaUpload { progress, .. } => {
+                    percents.push(percent(progress));
+                }
+                _ => sent += 1,
+            }
+        }
+        assert_eq!(percents, (0..=100).collect::<Vec<u8>>());
+        assert_eq!(sent, 1);
+
+        drop(told);
+        forwarding.await.unwrap();
+        let unknown = AbstractProgress {
+            current: 0,
+            total: 0,
+        };
+        assert_eq!(percent(unknown), 0);
+    }
 }

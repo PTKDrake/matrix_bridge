@@ -179,6 +179,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixDraft dco_decode_box_autoadd_matrix_draft(dynamic raw);
 
   @protected
+  MatrixFile dco_decode_box_autoadd_matrix_file(dynamic raw);
+
+  @protected
+  MatrixFileThumbnail dco_decode_box_autoadd_matrix_file_thumbnail(dynamic raw);
+
+  @protected
   MatrixLastMessage dco_decode_box_autoadd_matrix_last_message(dynamic raw);
 
   @protected
@@ -189,6 +195,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixTakenBack dco_decode_box_autoadd_matrix_taken_back(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -245,6 +257,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixException dco_decode_matrix_exception(dynamic raw);
+
+  @protected
+  MatrixFile dco_decode_matrix_file(dynamic raw);
+
+  @protected
+  MatrixFileThumbnail dco_decode_matrix_file_thumbnail(dynamic raw);
 
   @protected
   MatrixLastMessage dco_decode_matrix_last_message(dynamic raw);
@@ -307,6 +325,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
+  MatrixFileThumbnail? dco_decode_opt_box_autoadd_matrix_file_thumbnail(
+    dynamic raw,
+  );
+
+  @protected
   MatrixLastMessage? dco_decode_opt_box_autoadd_matrix_last_message(
     dynamic raw,
   );
@@ -316,6 +339,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixTakenBack? dco_decode_opt_box_autoadd_matrix_taken_back(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
 
   @protected
   (String, String) dco_decode_record_string_string(dynamic raw);
@@ -482,6 +511,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixDraft sse_decode_box_autoadd_matrix_draft(SseDeserializer deserializer);
 
   @protected
+  MatrixFile sse_decode_box_autoadd_matrix_file(SseDeserializer deserializer);
+
+  @protected
+  MatrixFileThumbnail sse_decode_box_autoadd_matrix_file_thumbnail(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MatrixLastMessage sse_decode_box_autoadd_matrix_last_message(
     SseDeserializer deserializer,
   );
@@ -500,6 +537,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixTakenBack sse_decode_box_autoadd_matrix_taken_back(
     SseDeserializer deserializer,
   );
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -574,6 +617,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixException sse_decode_matrix_exception(SseDeserializer deserializer);
+
+  @protected
+  MatrixFile sse_decode_matrix_file(SseDeserializer deserializer);
+
+  @protected
+  MatrixFileThumbnail sse_decode_matrix_file_thumbnail(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MatrixLastMessage sse_decode_matrix_last_message(
@@ -656,6 +707,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  MatrixFileThumbnail? sse_decode_opt_box_autoadd_matrix_file_thumbnail(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MatrixLastMessage? sse_decode_opt_box_autoadd_matrix_last_message(
     SseDeserializer deserializer,
   );
@@ -669,6 +725,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixTakenBack? sse_decode_opt_box_autoadd_matrix_taken_back(
     SseDeserializer deserializer,
   );
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
 
   @protected
   (String, String) sse_decode_record_string_string(
@@ -869,6 +931,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_matrix_file(
+    MatrixFile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_matrix_file_thumbnail(
+    MatrixFileThumbnail self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_matrix_last_message(
     MatrixLastMessage self,
     SseSerializer serializer,
@@ -891,6 +965,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     MatrixTakenBack self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -982,6 +1062,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_matrix_exception(
     MatrixException self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_file(MatrixFile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_matrix_file_thumbnail(
+    MatrixFileThumbnail self,
     SseSerializer serializer,
   );
 
@@ -1094,6 +1183,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_matrix_file_thumbnail(
+    MatrixFileThumbnail? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_matrix_last_message(
     MatrixLastMessage? self,
     SseSerializer serializer,
@@ -1110,6 +1205,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     MatrixTakenBack? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_record_string_string(

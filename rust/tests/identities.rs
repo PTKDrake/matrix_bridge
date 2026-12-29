@@ -7,7 +7,7 @@ use matrix_bridge::{
     BridgeClient, BridgeError, DeviceTrust, PendingState, SyncState, matrix_sdk::ruma::RoomId,
 };
 use serde_json::{Value, json};
-use support::{Homeserver, JWT_LOGIN, encrypted_room, eventually, read, reads, token};
+use support::{Homeserver, JWT_LOGIN, encrypted_room, eventually, file, read, reads, token};
 
 /// What the room says about its members' identities, the last one last.
 async fn follow(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Vec<Vec<String>>>> {
@@ -97,7 +97,7 @@ async fn nothing_goes_to_who_replaced_their_identity_until_the_user_accepts_it()
             Err(BridgeError::IdentityChanged)
         ));
         assert!(matches!(
-            an.send_file(room, "a.txt", "text/plain", vec![1], None)
+            an.send_file(room, file("a.txt", "text/plain", vec![1]), None)
                 .await,
             Err(BridgeError::IdentityChanged)
         ));

@@ -2192,6 +2192,7 @@ dependencies = [
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-sqlite",
+ "mime",
  "rand 0.8.8",
  "rustls-platform-verifier",
  "serde_json",

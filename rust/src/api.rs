@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{Arc, LazyLock, Weak},
+    time::Duration,
 };
 
 use flutter_rust_bridge::frb;
@@ -12,9 +13,9 @@ use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use tokio::runtime::Handle;
 
 use crate::{
-    AccountDevice, BridgeClient, BridgeError, ClientConfig, Draft, IdentityReset,
-    IncomingVerification, Message, PendingMessage, PendingState, QrFlow, RoomSummary, RoomsRequest,
-    RoomsUpdate, Session, SyncState, TimelineItem, TimelineUpdate, VerificationFlow,
+    AccountDevice, BridgeClient, BridgeError, ClientConfig, Draft, FileThumbnail, IdentityReset,
+    IncomingVerification, Message, OutgoingFile, PendingMessage, PendingState, QrFlow, RoomSummary,
+    RoomsRequest, RoomsUpdate, Session, SyncState, TimelineItem, TimelineUpdate, VerificationFlow,
     frb_generated::StreamSink,
 };
 
@@ -135,6 +136,49 @@ pub struct MatrixMessage {
 pub struct MatrixDraft {
     pub text: String,
     pub html: Option<String>,
+}
+
+/// A file to send, with what the app knows of it: the homeserver only sees it encrypted, so nobody else can tell.
+#[derive(Debug, Clone)]
+pub struct MatrixFile {
+    pub name: String,
+    /// Tells whether the message is of a picture, a video, a sound or another file.
+    pub mime_type: String,
+    pub data: Vec<u8>,
+    /// Of a picture or a video, in pixels; both or neither.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Of a video or a sound, in milliseconds.
+    pub duration: Option<u32>,
+    /// A smaller picture to show before the file is loaded, for a picture or a video.
+    pub thumbnail: Option<MatrixFileThumbnail>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MatrixFileThumbnail {
+    pub mime_type: String,
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl From<MatrixFile> for OutgoingFile {
+    fn from(file: MatrixFile) -> Self {
+        Self {
+            name: file.name,
+            mime_type: file.mime_type,
+            data: file.data,
+            size: file.width.zip(file.height),
+            duration: file
+                .duration
+                .map(|duration| Duration::from_millis(duration.into())),
+            thumbnail: file.thumbnail.map(|thumbnail| FileThumbnail {
+                mime_type: thumbnail.mime_type,
+                data: thumbnail.data,
+                size: (thumbnail.width, thumbnail.height),
+            }),
+        }
+    }
 }
 
 fn shown(message: Message) -> MatrixMessage {
@@ -298,17 +342,21 @@ impl MatrixDevice {
     pub async fn send_file(
         &self,
         room_id: String,
-        name: String,
-        mime_type: String,
-        data: Vec<u8>,
+        file: MatrixFile,
         reply_to: Option<String>,
     ) -> Answer<String> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         let reply_to = reply_to.map(EventId::parse).transpose().map_err(invalid)?;
         Ok(self
             .client()
-            .send_file(&room_id, &name, &mime_type, data, reply_to)
+            .send_file(&room_id, file.into(), reply_to)
             .await?)
+    }
+
+    /// The size of the largest file the homeserver takes, in bytes. A larger one is refused only once it is uploaded, and
+    /// holds the messages after it, so check before `send_file`. It needs the network once.
+    pub async fn max_upload_size(&self) -> Answer<i64> {
+        Ok(self.client().max_upload_size().await?.cast_signed())
     }
 
     /// Tries a message that failed again.
@@ -974,6 +1022,8 @@ pub struct MatrixPendingMessage {
     /// Its `type` and `content`, as JSON.
     pub event: String,
     pub state: MatrixPendingState,
+    /// How much of a file is uploaded, in percent, once that began. The message itself goes after it.
+    pub uploaded: Option<u8>,
 }
 
 impl From<PendingMessage> for MatrixPendingMessage {
@@ -987,6 +1037,7 @@ impl From<PendingMessage> for MatrixPendingMessage {
                 PendingState::Waiting => MatrixPendingState::Waiting,
                 PendingState::Failed => MatrixPendingState::Failed,
             },
+            uploaded: message.uploaded,
         }
     }
 }
