@@ -544,6 +544,7 @@ impl MatrixDevice {
     }
 
     /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+    /// For a type of the Matrix specification with content it should not have, it is what was before.
     pub async fn account_data(&self, event_type: String) -> Answer<Option<String>> {
         let content = self.client().account_data(&event_type).await?;
         Ok(content.map(|content| content.to_string()))

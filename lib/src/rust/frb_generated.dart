@@ -5172,6 +5172,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   );
 
   /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+  /// For a type of the Matrix specification with content it should not have, it is what was before.
   Future<String?> accountData({required String eventType}) => RustLib
       .instance
       .api
