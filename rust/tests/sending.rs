@@ -3,8 +3,8 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use matrix_bridge::{
-    BridgeClient, BridgeError, ClientConfig, DeviceTrust, Message, PendingMessage, PendingState,
-    SyncState, TimelineItem,
+    BridgeClient, BridgeError, ClientConfig, DeviceTrust, Draft, Message, PendingMessage,
+    PendingState, SyncState, TimelineItem,
     matrix_sdk::ruma::{RoomId, api::client::room::create_room::v3::Request as CreateRoom},
 };
 use serde_json::{Value, json};
@@ -168,21 +168,23 @@ async fn messages_wait_for_the_network_and_go_once_in_order() {
     // The app is closed while a message waits, and opened again still offline.
     server.stop();
     send(&an, &room_id, "bảy").await;
-    an.save_draft(&room_id, "đang viết".to_owned())
-        .await
-        .unwrap();
+    let draft = Draft {
+        text: "đang viết cho Bình".to_owned(),
+        html: Some(
+            "đang viết cho <a href=\"https://matrix.to/#/@binh:chat.test\">Bình</a>".to_owned(),
+        ),
+    };
+    an.save_draft(&room_id, draft.clone()).await.unwrap();
     drop(an);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let an = server.open("AN1", "store key").await.unwrap();
     an.restore(session).await.unwrap();
-    assert_eq!(an.draft(&room_id).await.unwrap(), "đang viết");
-    an.save_draft(&room_id, String::new()).await.unwrap();
-    assert_eq!(an.draft(&room_id).await.unwrap(), "");
-    an.save_draft(&room_id, "viết nữa".to_owned())
-        .await
-        .unwrap();
+    assert_eq!(an.draft(&room_id).await.unwrap(), draft);
+    an.save_draft(&room_id, Draft::default()).await.unwrap();
+    assert_eq!(an.draft(&room_id).await.unwrap(), Draft::default());
+    an.save_draft(&room_id, draft).await.unwrap();
     an.clear_drafts().await.unwrap();
-    assert_eq!(an.draft(&room_id).await.unwrap(), "");
+    assert_eq!(an.draft(&room_id).await.unwrap(), Draft::default());
     let an_shown = timeline(&an, &room_id);
     becomes("it is still there", &an_shown, |shown| {
         shown.pending().iter().any(|(body, _)| body == "bảy")
@@ -509,4 +511,29 @@ async fn a_file_answers_a_message_also_without_network() {
         })
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_inside_a_message_is_read_with_its_key_only() {
+    let mut server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let picture = b"the picture of a link".to_vec();
+
+    let file = an.upload_encrypted(picture.clone()).await.unwrap();
+    assert_eq!(file["v"], "v2");
+    assert_eq!(file["key"]["alg"], "A256CTR");
+    let mut wrong = file.clone();
+    wrong["hashes"]["sha256"] = json!("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
+    assert!(binh.download_encrypted(wrong).await.is_err());
+    assert!(binh.download_encrypted(json!({})).await.is_err());
+    assert_eq!(
+        binh.download_encrypted(file.clone()).await.unwrap(),
+        picture
+    );
+
+    server.stop();
+    // Kept from before.
+    assert_eq!(binh.download_encrypted(file).await.unwrap(), picture);
+    let failed = tokio::time::timeout(Duration::from_secs(90), an.upload_encrypted(picture));
+    assert!(failed.await.unwrap().is_err());
 }

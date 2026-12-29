@@ -397,8 +397,9 @@ require_exp = true
       });
     }
     expect(await khanh.cancel(roomId: roomId, transactionId: id), false);
-    await khanh.saveDraft(roomId: roomId, text: 'Đang viết');
-    expect(await khanh.draft(roomId: roomId), 'Đang viết');
+    const draft = MatrixDraft(text: 'Đang viết');
+    await khanh.saveDraft(roomId: roomId, draft: draft);
+    expect(await khanh.draft(roomId: roomId), draft);
     unawaited(timeline.cancel());
     khanh.dispose();
   });

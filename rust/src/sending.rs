@@ -42,6 +42,14 @@ const RETRY_DELAY: Duration = Duration::from_secs(3);
 /// How long the homeserver shows a user as typing.
 const TYPING_TIME: Duration = Duration::from_secs(30);
 
+/// What the user is writing in a room.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Draft {
+    pub text: String,
+    /// The same with its formatting, as whom it mentions; the app writes and reads it.
+    pub html: Option<String>,
+}
+
 /// A message of this device that the room does not have yet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingMessage {
@@ -154,24 +162,27 @@ impl BridgeClient {
     }
 
     /// What the user was writing in a room, from the encrypted store.
-    pub async fn draft(&self, room_id: &RoomId) -> Result<String> {
+    pub async fn draft(&self, room_id: &RoomId) -> Result<Draft> {
         let draft = self
             .room(room_id)?
             .load_composer_draft(None)
             .await
             .map_err(sdk)?;
-        Ok(draft.map(|draft| draft.plain_text).unwrap_or_default())
+        Ok(draft.map_or_else(Draft::default, |draft| Draft {
+            text: draft.plain_text,
+            html: draft.html_text,
+        }))
     }
 
     /// Keeps what the user is writing in a room; an empty text removes it.
-    pub async fn save_draft(&self, room_id: &RoomId, text: String) -> Result<()> {
+    pub async fn save_draft(&self, room_id: &RoomId, draft: Draft) -> Result<()> {
         let room = self.room(room_id)?;
-        if text.is_empty() {
+        if draft.text.is_empty() {
             return room.clear_composer_draft(None).await.map_err(sdk);
         }
         let draft = ComposerDraft {
-            plain_text: text,
-            html_text: None,
+            plain_text: draft.text,
+            html_text: draft.html,
             draft_type: ComposerDraftType::NewMessage,
             attachments: Vec::new(),
         };
