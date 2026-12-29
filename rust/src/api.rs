@@ -260,7 +260,8 @@ impl MatrixDevice {
     }
 
     /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
-    /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on.
+    /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on. When only the
+    /// answer of the homeserver is lost, `trust` is `Unverified` and it takes another reset.
     pub async fn finish_reset(&self, reset: MatrixIdentityReset, auth: String) -> Answer<String> {
         let auth = serde_json::from_str(&auth).map_err(invalid)?;
         Ok(self.client().finish_reset(reset.reset, auth).await?)

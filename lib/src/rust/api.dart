@@ -46,7 +46,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   Future<String?> fetchAccountData({required String eventType});
 
   /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
-  /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on.
+  /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on. When only the
+  /// answer of the homeserver is lost, `trust` is `Unverified` and it takes another reset.
   Future<String> finishReset({
     required MatrixIdentityReset reset,
     required String auth,

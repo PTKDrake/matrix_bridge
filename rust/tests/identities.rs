@@ -6,7 +6,9 @@ use matrix_bridge::{
     BridgeClient, BridgeError, DeviceTrust, PendingState, SyncState, matrix_sdk::ruma::RoomId,
 };
 use serde_json::{Value, json};
-use support::{Homeserver, JWT_LOGIN, encrypted_room, eventually, read, reads, token};
+use support::{
+    Failure, Homeserver, JWT_LOGIN, Proxy, encrypted_room, eventually, invite, read, reads, token,
+};
 
 /// What the room says about its members' identities, the last one last.
 async fn follow(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Vec<Vec<String>>>> {
@@ -134,6 +136,10 @@ async fn what_waited_for_the_network_does_not_go_to_a_new_identity() {
     .await;
 
     server.stop();
+    let mut state = an.sync_state();
+    let offline = state.wait_for(|state| *state == SyncState::Offline);
+    offline.await.unwrap();
+    drop(state);
     send(&an, &room_id, "đang chờ").await.unwrap();
     an.stop_sync().await;
     drop(an);
@@ -257,4 +263,157 @@ async fn a_device_that_was_signed_out_knows_it_at_once() {
         .await
         .expect("the sync tells")
         .unwrap();
+    drop(state);
+    // It stays so, whatever the app does.
+    assert!(!an.stop_sync().await);
+    assert_eq!(*an.sync_state().borrow(), SyncState::SignedOut);
+}
+
+/// The states of what is pending in a room, the last ones told.
+fn pending(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Vec<PendingState>>> {
+    let mut updates = client.timeline(room_id).unwrap();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let filled = states.clone();
+    tokio::spawn(async move {
+        while let Some(update) = updates.recv().await {
+            *filled.lock().unwrap() = update.pending.iter().map(|message| message.state).collect();
+        }
+    });
+    states
+}
+
+async fn becomes(pending: &Mutex<Vec<PendingState>>, expected: &[PendingState]) {
+    eventually(&format!("pending is {expected:?}"), || async {
+        *pending.lock().unwrap() == expected
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_does_not_go_to_someone_who_comes_with_a_new_identity() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let chi = server.device("chi", "CHI1").await;
+    chi.create_identity().await.unwrap();
+    let with_chi = encrypted_room(&an, &chi).await;
+    let told = follow(&an, &with_chi).await;
+    send(&an, &with_chi, "trước").await.unwrap();
+    eventually("a message goes", || async {
+        newest(&chi, &with_chi).await.as_deref() == Some("trước")
+    })
+    .await;
+    let new = server.device("chi", "CHI2").await;
+    reset(&new, "chi").await.unwrap();
+    tells(&told, &["@chi:bridge.test"]).await;
+
+    let room_id = encrypted_room(&an, &binh).await;
+    let states = pending(&an, &room_id);
+    let refused = send(&an, &room_id, &"a".repeat(70_000)).await.unwrap();
+    becomes(&states, &[PendingState::Failed]).await;
+    send(&an, &room_id, "bí mật").await.unwrap();
+    becomes(&states, &[PendingState::Failed, PendingState::Waiting]).await;
+    invite(&an, &new, &room_id).await;
+    assert!(an.cancel(&room_id, &refused).await.unwrap());
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(*states.lock().unwrap(), [PendingState::Waiting]);
+
+    // Without them it goes, though nobody accepted anything.
+    let room = an.sdk().get_room(&room_id).unwrap();
+    room.kick_user(new.sdk().user_id().unwrap(), None)
+        .await
+        .unwrap();
+    becomes(&states, &[]).await;
+    eventually("it goes to the others", || async {
+        newest(&binh, &room_id).await.as_deref() == Some("bí mật")
+    })
+    .await;
+    assert!(matches!(
+        an.send_text(&with_chi, "x").await,
+        Err(BridgeError::IdentityChanged)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_stays_until_the_homeserver_told_who_replaced_their_identity() {
+    let mut server = Homeserver::start().await;
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    send(&an, &room_id, "trước").await.unwrap();
+    eventually("a message goes", || async {
+        newest(&binh, &room_id).await.as_deref() == Some("trước")
+    })
+    .await;
+
+    proxy.fail("/", Failure::Break);
+    let mut state = an.sync_state();
+    state
+        .wait_for(|state| *state == SyncState::Offline)
+        .await
+        .unwrap();
+    let states = pending(&an, &room_id);
+    send(&an, &room_id, "đang chờ").await.unwrap();
+    let new = server.device_beside(&proxy, "binh", "BINH2").await;
+    reset(&new, "binh").await.unwrap();
+
+    // The network is back, but not for the keys.
+    proxy.fail("/keys/query", Failure::Break);
+    is_online(&an).await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert_eq!(*states.lock().unwrap(), [PendingState::Waiting]);
+    proxy.heal();
+    let told = follow(&an, &room_id).await;
+    tells(&told, &["@binh:bridge.test"]).await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert_eq!(*states.lock().unwrap(), [PendingState::Waiting]);
+    assert_eq!(newest(&new, &room_id).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_reset_leaves_no_note_on_a_device_without_the_identity() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    let key = an.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+    let reset = new.reset_identity().await.unwrap();
+    let session = reset.auth_session().unwrap().unwrap();
+    let auth = json!({ "type": JWT_LOGIN, "session": session, "token": token("an") + "x" });
+    assert!(new.finish_reset(reset, auth).await.is_err());
+    // As when another device verifies it: nothing asks for the trust before the keys come.
+    let secrets = new.sdk().encryption().secret_storage();
+    let store = secrets.open_secret_store(&key).await.unwrap();
+    store.import_secrets().await.unwrap();
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Verified);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_that_breaks_after_the_homeserver_took_the_identity_goes_on() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device("an", "AN1").await;
+    let old_key = an.create_identity().await.unwrap();
+    proxy.fail("/keys/signatures/upload", Failure::Break);
+    assert!(reset(&an, "an").await.is_err());
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::NoIdentity);
+    proxy.heal();
+    let key = an.create_identity().await.unwrap();
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
+    assert!(an.recovery_key_id(&old_key).await.unwrap().is_none());
+
+    // One that did not reach the homeserver changed nothing.
+    let begun = an.reset_identity().await.unwrap();
+    let session = begun.auth_session().unwrap().unwrap();
+    let auth = json!({ "type": JWT_LOGIN, "session": session, "token": token("an") });
+    proxy.fail("/keys/device_signing/upload", Failure::Break);
+    assert!(an.finish_reset(begun, auth).await.is_err());
+    proxy.heal();
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
 }
