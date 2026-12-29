@@ -1045,3 +1045,94 @@ async fn a_device_that_was_not_running_decrypts_the_message_a_push_announces() {
     assert_eq!(event["content"]["body"], "thông báo");
     eprintln!("decrypted after {:?}", started.elapsed());
 }
+
+/// Whether another new device reads the history with this recovery key alone.
+async fn brings_back(
+    server: &Homeserver,
+    device_id: &str,
+    key: &str,
+    room: &matrix_bridge::matrix_sdk::ruma::RoomId,
+    event_id: &str,
+) {
+    let new = server.device("an", device_id).await;
+    new.recover(key).await.unwrap();
+    reads(&new, room, event_id, "lịch sử").await;
+    new.stop_sync().await;
+}
+
+/// `recover` gets the keys of the identity first, and may break off before that of the backup.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_without_the_key_of_the_backup_makes_no_recovery_key() {
+    const BACKUP_KEY: &str = "m.megolm_backup.v1";
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    let key = old.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&old, &binh).await;
+    let sent = old.send_text(&room, "lịch sử").await.unwrap();
+    let backups = old.sdk().encryption().backups();
+    backups.wait_for_steady_state().await.unwrap();
+    let secret = old.fetch_account_data(BACKUP_KEY).await.unwrap().unwrap();
+    // It does not answer the new device, which would ask it for what is missing.
+    old.stop_sync().await;
+
+    let new = server.device("an", "AN2").await;
+    let nothing = json!({});
+    let set = async |content| new.set_account_data(BACKUP_KEY, content).await.unwrap();
+    set(&nothing).await;
+    // It is verified all the same, so this may or may not be an error.
+    let _ = new.recover(&key).await;
+    assert_eq!(new.recovery_key_id(&key).await.unwrap(), None);
+    set(&secret).await;
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Verified);
+    let id = new.recovery_key_id(&key).await.unwrap();
+    assert!(id.is_some());
+    assert!(matches!(
+        new.new_recovery_key().await,
+        Err(BridgeError::IdentityIncomplete)
+    ));
+    assert_eq!(new.recovery_key_id(&key).await.unwrap(), id);
+    brings_back(&server, "AN3", &key, &room, &sent).await;
+
+    new.recover(&key).await.unwrap();
+    let key = new.new_recovery_key().await.unwrap();
+    assert!(new.recovery_key_id(&key).await.unwrap().is_some());
+    brings_back(&server, "AN4", &key, &room, &sent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_follows_the_backup_there_is() {
+    let server = Homeserver::start().await;
+    let first = server.device("an", "AN1").await;
+    let key = first.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&first, &binh).await;
+    let sent = first.send_text(&room, "lịch sử").await.unwrap();
+    let second = server.device("an", "AN2").await;
+    second.recover(&key).await.unwrap();
+    reads(&second, &room, &sent, "lịch sử").await;
+
+    // Another client replaced the backup, and the first device does not know it yet.
+    let backups = second.sdk().encryption().backups();
+    backups.disable_and_delete().await.unwrap();
+    backups.create().await.unwrap();
+    backups.wait_for_steady_state().await.unwrap();
+    assert_eq!(first.recovery_key_id(&key).await.unwrap(), None);
+    assert!(matches!(
+        first.new_recovery_key().await,
+        Err(BridgeError::IdentityIncomplete)
+    ));
+    let key = second.new_recovery_key().await.unwrap();
+    assert!(first.recovery_key_id(&key).await.unwrap().is_some());
+    brings_back(&server, "AN3", &key, &room, &sent).await;
+
+    // Or deleted it: what a device can read goes into a new one.
+    backups.disable_and_delete().await.unwrap();
+    first.stop_sync().await;
+    let key = first.new_recovery_key().await.unwrap();
+    assert!(first.recovery_key_id(&key).await.unwrap().is_some());
+    second.stop_sync().await;
+    brings_back(&server, "AN4", &key, &room, &sent).await;
+}

@@ -303,7 +303,7 @@ impl MatrixDevice {
     }
 
     /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
-    /// private keys of the identity.
+    /// private keys of the identity or of the key backup.
     pub async fn new_recovery_key(&self) -> Answer<String> {
         Ok(self.client().new_recovery_key().await?)
     }
@@ -316,8 +316,9 @@ impl MatrixDevice {
         })
     }
 
-    /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
-    /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on. When only the
+    /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. It is `IdentityExists`, and
+    /// changes nothing, when the identity was replaced or finished, or this device verified, since the reset began. When
+    /// the homeserver refuses, everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on. When only the
     /// answer of the homeserver is lost, `trust` is `Unverified` and it takes another reset.
     pub async fn finish_reset(&self, reset: MatrixIdentityReset, auth: String) -> Answer<String> {
         let auth = serde_json::from_str(&auth).map_err(invalid)?;
