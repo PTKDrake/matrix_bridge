@@ -394,14 +394,18 @@ require_exp = true
       },
     ]);
     final updates = <MatrixTimelineUpdate>[];
+    final isOpen = Completer<void>();
     final isSent = Completer<void>();
     final timeline = khanh.timeline(roomId: roomId).listen((update) {
       updates.add(update);
+      if (!isOpen.isCompleted) isOpen.complete();
       final hasMessage = update.items.any(
         (item) => item.message?.event?.contains('Chào') ?? false,
       );
       if (hasMessage && !isSent.isCompleted) isSent.complete();
     });
+    // What is sent before that has no transaction to tell of.
+    await isOpen.future.timeout(const Duration(seconds: 20));
     final id = await khanh.send(
       roomId: roomId,
       eventType: 'm.room.message',

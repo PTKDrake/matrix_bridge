@@ -10,7 +10,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use matrix_bridge::{
-    BridgeClient, ClientConfig, Message, Session,
+    BridgeClient, ClientConfig, Message, OutgoingFile, Session,
     matrix_sdk::{
         Client,
         ruma::{
@@ -292,6 +292,16 @@ pub async fn reads(client: &BridgeClient, room_id: &RoomId, event_id: &str, text
         read(client, room_id, event_id).await.as_deref() == Some(text)
     })
     .await;
+}
+
+#[allow(dead_code)] // Not every test sends files.
+pub fn file(name: &str, mime_type: &str, data: Vec<u8>) -> OutgoingFile {
+    OutgoingFile {
+        name: name.to_owned(),
+        mime_type: mime_type.to_owned(),
+        data,
+        ..OutgoingFile::default()
+    }
 }
 
 /// What stands between a device and the homeserver, and fails as a network or a reverse proxy does.

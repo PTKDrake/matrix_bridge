@@ -34,6 +34,6 @@ pub use error::{BridgeError, Result};
 pub use history::SignedToDevice;
 pub use matrix_sdk;
 pub use rooms::{LastMessage, RoomMember, RoomSummary, RoomsRequest, RoomsUpdate, StateContent};
-pub use sending::{Draft, PendingMessage, PendingState};
+pub use sending::{Draft, FileThumbnail, OutgoingFile, PendingMessage, PendingState};
 pub use timeline::{Reaction, Reader, TakenBack, TimelineItem, TimelineUpdate};
 pub use verification::{IncomingVerification, QrFlow, VerificationFlow};

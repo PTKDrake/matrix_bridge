@@ -3,12 +3,12 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use matrix_bridge::{
-    BridgeClient, BridgeError, ClientConfig, DeviceTrust, Draft, Message, PendingMessage,
-    PendingState, SyncState, TimelineItem,
+    BridgeClient, BridgeError, ClientConfig, DeviceTrust, Draft, FileThumbnail, Message,
+    OutgoingFile, PendingMessage, PendingState, SyncState, TimelineItem,
     matrix_sdk::ruma::{RoomId, api::client::room::create_room::v3::Request as CreateRoom},
 };
 use serde_json::{Value, json};
-use support::{Failure, Homeserver, Proxy, encrypted_room, eventually, reads};
+use support::{Failure, Homeserver, Proxy, encrypted_room, eventually, file, reads};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -18,6 +18,8 @@ struct Shown {
     typing: Vec<String>,
     /// The messages after each update, with what is pending.
     seen: Vec<Vec<String>>,
+    /// How much of a file was uploaded, after each update that told it.
+    uploaded: Vec<u8>,
 }
 
 impl Shown {
@@ -54,6 +56,9 @@ fn timeline(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Shown>> {
             shown.items.splice(update.index..end, update.items);
             shown.pending = update.pending;
             shown.typing = update.typing;
+            let uploaded = shown.pending.iter().filter_map(|message| message.uploaded);
+            let uploaded: Vec<_> = uploaded.collect();
+            shown.uploaded.extend(uploaded);
             let mut now = shown.arrived();
             now.extend(shown.pending().into_iter().map(|(body, _)| body));
             shown.seen.push(now);
@@ -240,9 +245,7 @@ async fn a_refused_message_holds_those_after_it_until_it_is_dropped() {
     let refused = an
         .send_file(
             &room_id,
-            "lớn.bin",
-            "application/octet-stream",
-            vec![0; 30 << 20],
+            file("lớn.bin", "application/octet-stream", vec![0; 30 << 20]),
             None,
         )
         .await
@@ -293,7 +296,7 @@ async fn nothing_is_queued_from_an_unverified_device_or_in_clear() {
         Err(BridgeError::RoomNotEncrypted)
     ));
     assert!(matches!(
-        an.send_file(clear.room_id(), "a.txt", "text/plain", vec![1], None)
+        an.send_file(clear.room_id(), file("a.txt", "text/plain", vec![1]), None)
             .await,
         Err(BridgeError::RoomNotEncrypted)
     ));
@@ -320,7 +323,7 @@ async fn nothing_is_queued_while_the_identity_is_unfinished() {
         ));
         assert!(matches!(
             first
-                .send_file(&room_id, "a.txt", "text/plain", vec![1], None)
+                .send_file(&room_id, file("a.txt", "text/plain", vec![1]), None)
                 .await,
             Err(BridgeError::NotVerified)
         ));
@@ -382,7 +385,7 @@ async fn queues_after_a_restart(has_note: bool) {
     let content = json!({ "msgtype": "m.text", "body": "treo" });
     let queued = async {
         an.send(&room_id, "m.room.message", &content).await.unwrap();
-        an.send_file(&room_id, "a.txt", "text/plain", vec![1], None)
+        an.send_file(&room_id, file("a.txt", "text/plain", vec![1]), None)
             .await
             .unwrap();
     };
@@ -407,7 +410,7 @@ async fn files_and_texts_keep_their_order() {
     let messages = async || {
         for body in bodies {
             if body.ends_with(".txt") {
-                an.send_file(&room_id, body, "text/plain", b"xin".to_vec(), None)
+                an.send_file(&room_id, file(body, "text/plain", b"xin".to_vec()), None)
                     .await
                     .unwrap();
             } else {
@@ -459,9 +462,13 @@ async fn a_file_arrives_encrypted_and_typing_is_told() {
     an.typing(&room_id, false).await.unwrap();
     becomes("An stopped", &shown, |shown| shown.typing.is_empty()).await;
 
-    an.send_file(&room_id, "message.txt", "text/plain", b"xin".to_vec(), None)
-        .await
-        .unwrap();
+    an.send_file(
+        &room_id,
+        file("message.txt", "text/plain", b"xin".to_vec()),
+        None,
+    )
+    .await
+    .unwrap();
     becomes("the file arrives", &shown, |shown| {
         shown.items.iter().any(|item| {
             item.is_encrypted
@@ -492,9 +499,7 @@ async fn a_file_answers_a_message_also_without_network() {
         Duration::from_secs(5),
         an.send_file(
             &room_id,
-            "a.txt",
-            "text/plain",
-            b"xin".to_vec(),
+            file("a.txt", "text/plain", b"xin".to_vec()),
             Some(question.clone()),
         ),
     )
@@ -539,6 +544,104 @@ async fn a_file_inside_a_message_is_read_with_its_key_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_picture_and_a_video_tell_what_they_are() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
+    // As the configuration of the homeserver says.
+    assert_eq!(an.max_upload_size().await.unwrap(), 24 << 20);
+
+    let (picture, small) = (vec![7; 20 << 20], vec![1, 2, 3]);
+    let thumbnail = Some(FileThumbnail {
+        mime_type: "image/webp".to_owned(),
+        data: small.clone(),
+        size: (800, 600),
+    });
+    an.send_file(
+        &room_id,
+        OutgoingFile {
+            size: Some((4000, 3000)),
+            thumbnail: thumbnail.clone(),
+            ..file("ảnh.jpg", "image/jpeg", picture.clone())
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    an.send_file(
+        &room_id,
+        OutgoingFile {
+            size: Some((1920, 1080)),
+            duration: Some(Duration::from_millis(61_500)),
+            thumbnail,
+            ..file("phim.mp4", "video/mp4", vec![9; 1000])
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    // The app cannot make a thumbnail of everything.
+    an.send_file(&room_id, file("lạ.mkv", "video/x-matroska", vec![5]), None)
+        .await
+        .unwrap();
+
+    for shown in [&an_shown, &binh_shown] {
+        becomes("they arrive", shown, |shown| {
+            shown.arrived() == ["ảnh.jpg", "phim.mp4", "lạ.mkv"] && shown.pending.is_empty()
+        })
+        .await;
+    }
+    assert_steady(&*an_shown.lock().await, &["ảnh.jpg", "phim.mp4", "lạ.mkv"]);
+    assert!(an_shown.lock().await.uploaded.contains(&100));
+
+    let contents: Vec<Value> = {
+        let shown = binh_shown.lock().await;
+        let contents = shown.items.iter().filter_map(|item| match &item.message {
+            Some(Message::Content(event)) => Some(event["content"].clone()),
+            _ => None,
+        });
+        contents
+            .filter(|content| content["file"].is_object())
+            .collect()
+    };
+    let [image, video, unknown] = contents.as_slice() else {
+        panic!("{contents:?}");
+    };
+    assert_eq!(image["msgtype"], "m.image");
+    let info = &image["info"];
+    assert_eq!(
+        (&info["w"], &info["h"], &info["size"], &info["mimetype"]),
+        (
+            &json!(4000),
+            &json!(3000),
+            &json!(20 << 20),
+            &json!("image/jpeg")
+        )
+    );
+    assert_eq!(
+        info["thumbnail_info"],
+        json!({ "w": 800, "h": 600, "size": 3, "mimetype": "image/webp" })
+    );
+    let original = binh.download_encrypted(image["file"].clone()).await;
+    assert!(original.unwrap() == picture);
+    let thumbnail = binh
+        .download_encrypted(info["thumbnail_file"].clone())
+        .await;
+    assert_eq!(thumbnail.unwrap(), small);
+
+    assert_eq!(video["msgtype"], "m.video");
+    let info = &video["info"];
+    assert_eq!(
+        (&info["w"], &info["h"], &info["duration"]),
+        (&json!(1920), &json!(1080), &json!(61_500))
+    );
+    assert!(info["thumbnail_file"].is_object());
+    assert_eq!(unknown["msgtype"], "m.video");
+    assert!(unknown["info"]["thumbnail_file"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_looks_for_what_it_answers_holds_nothing_else() {
     let mut server = Homeserver::start().await;
     let proxy = Proxy::before(&mut server).await;
@@ -547,7 +650,11 @@ async fn a_file_that_looks_for_what_it_answers_holds_nothing_else() {
     let shown = timeline(&binh, &room_id);
     proxy.fail("/event/", Failure::Status("502 Bad Gateway"));
     let unknown = matrix_bridge::matrix_sdk::ruma::EventId::parse("$unknown").unwrap();
-    let file = an.send_file(&room_id, "a.txt", "text/plain", vec![1], Some(unknown));
+    let sending = an.send_file(
+        &room_id,
+        file("a.txt", "text/plain", vec![1]),
+        Some(unknown),
+    );
     let others = async {
         eventually("the file waits", || async {
             !proxy.failed.lock().unwrap().is_empty()
@@ -558,9 +665,9 @@ async fn a_file_that_looks_for_what_it_answers_holds_nothing_else() {
             .expect("a text does not wait for the file");
         becomes("the text", &shown, |shown| shown.arrived() == ["sau"]).await;
     };
-    let file = tokio::time::timeout(Duration::from_secs(60), file);
-    let (file, ()) = tokio::join!(file, others);
-    assert!(file.expect("it gives up").is_err());
+    let sending = tokio::time::timeout(Duration::from_secs(60), sending);
+    let (sent, ()) = tokio::join!(sending, others);
+    assert!(sent.expect("it gives up").is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -633,6 +740,51 @@ async fn a_file_is_what_its_own_key_makes_of_it() {
     assert_eq!(binh.download_encrypted(file).await.unwrap(), picture);
     let failed = tokio::time::timeout(Duration::from_secs(60), an.upload_encrypted(picture));
     assert!(failed.await.expect("it gives up").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_upload_limit_is_not_waited_for_without_end() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device("an", "AN1").await;
+    proxy.fail("/media/", Failure::Status("502 Bad Gateway"));
+    let limit = tokio::time::timeout(Duration::from_secs(45), an.max_upload_size());
+    assert!(limit.await.expect("it gives up").is_err());
+    proxy.heal();
+    assert_eq!(an.max_upload_size().await.unwrap(), 24 << 20);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_uploaded_already_says_so_when_the_room_is_opened_again() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let uploaded = |shown: &Shown| shown.pending.first().map(|message| message.uploaded);
+    // Of an empty one the SDK tells no progress.
+    for (count, size) in [1000, 0].into_iter().enumerate() {
+        let shown = timeline(&an, &room_id);
+        proxy.fail("/send/m.room.encrypted/", Failure::Break);
+        let sent = an.send_file(&room_id, file("a.txt", "text/plain", vec![1; size]), None);
+        sent.await.unwrap();
+        becomes("it is uploaded", &shown, |shown| {
+            uploaded(shown) == Some(Some(100))
+        })
+        .await;
+        proxy.failed.lock().unwrap().clear();
+        eventually("its message does not go", || async {
+            !proxy.failed.lock().unwrap().is_empty()
+        })
+        .await;
+        let again = timeline(&an, &room_id);
+        becomes("it is pending", &again, |shown| !shown.pending.is_empty()).await;
+        assert_eq!(uploaded(&*again.lock().await), Some(Some(100)));
+        proxy.heal();
+        becomes("it arrives", &again, |shown| {
+            shown.arrived().len() == count + 1 && shown.pending.is_empty()
+        })
+        .await;
+    }
 }
 
 /// As when the app stops waiting, or something panics.

@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`, `tell`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -94,6 +94,10 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   });
 
   Future<void> markUnread({required String roomId});
+
+  /// The size of the largest file the homeserver takes, in bytes. A larger one is not uploaded: it is `Failed` and holds
+  /// the messages after it, so check before. It needs the network once.
+  Future<PlatformInt64> maxUploadSize();
 
   Future<bool> mayInvite({required String roomId, required String userId});
 
@@ -194,9 +198,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Queues a file as `send` does a message. With `reply_to`, the ID of a message, it answers that one.
   Future<String> sendFile({
     required String roomId,
-    required String name,
-    required String mimeType,
-    required List<int> data,
+    required MatrixFile file,
     String? replyTo,
   });
 
@@ -443,6 +445,86 @@ class MatrixException implements FrbException {
           message == other.message;
 }
 
+/// A file to send, with what the app knows of it: the homeserver only sees it encrypted, so nobody else can tell.
+class MatrixFile {
+  final String name;
+
+  /// Tells whether the message is of a picture, a video, a sound or another file.
+  final String mimeType;
+  final Uint8List data;
+
+  /// Of a picture or a video, in pixels; both or neither.
+  final int? width;
+  final int? height;
+
+  /// Of a video or a sound, in milliseconds.
+  final int? duration;
+
+  /// A smaller picture to show before the file is loaded, for a picture or a video.
+  final MatrixFileThumbnail? thumbnail;
+
+  const MatrixFile({
+    required this.name,
+    required this.mimeType,
+    required this.data,
+    this.width,
+    this.height,
+    this.duration,
+    this.thumbnail,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      mimeType.hashCode ^
+      data.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      duration.hashCode ^
+      thumbnail.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixFile &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          mimeType == other.mimeType &&
+          data == other.data &&
+          width == other.width &&
+          height == other.height &&
+          duration == other.duration &&
+          thumbnail == other.thumbnail;
+}
+
+class MatrixFileThumbnail {
+  final String mimeType;
+  final Uint8List data;
+  final int width;
+  final int height;
+
+  const MatrixFileThumbnail({
+    required this.mimeType,
+    required this.data,
+    required this.width,
+    required this.height,
+  });
+
+  @override
+  int get hashCode =>
+      mimeType.hashCode ^ data.hashCode ^ width.hashCode ^ height.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixFileThumbnail &&
+          runtimeType == other.runtimeType &&
+          mimeType == other.mimeType &&
+          data == other.data &&
+          width == other.width &&
+          height == other.height;
+}
+
 class MatrixLastMessage {
   final String eventId;
   final String sender;
@@ -527,11 +609,16 @@ class MatrixPendingMessage {
   final String event;
   final MatrixPendingState state;
 
+  /// How much of a file is uploaded, in percent, once that began. The message itself goes after it. When the upload
+  /// starts again after an error of the network, this stays where it was until there is more.
+  final int? uploaded;
+
   const MatrixPendingMessage({
     required this.transactionId,
     required this.createdAt,
     required this.event,
     required this.state,
+    this.uploaded,
   });
 
   @override
@@ -539,7 +626,8 @@ class MatrixPendingMessage {
       transactionId.hashCode ^
       createdAt.hashCode ^
       event.hashCode ^
-      state.hashCode;
+      state.hashCode ^
+      uploaded.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -549,7 +637,8 @@ class MatrixPendingMessage {
           transactionId == other.transactionId &&
           createdAt == other.createdAt &&
           event == other.event &&
-          state == other.state;
+          state == other.state &&
+          uploaded == other.uploaded;
 }
 
 enum MatrixPendingState {

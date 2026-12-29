@@ -7,7 +7,8 @@ use matrix_bridge::{
 };
 use serde_json::{Value, json};
 use support::{
-    Failure, Homeserver, JWT_LOGIN, Proxy, encrypted_room, eventually, invite, read, reads, token,
+    Failure, Homeserver, JWT_LOGIN, Proxy, encrypted_room, eventually, file, invite, read, reads,
+    token,
 };
 
 /// What the room says about its members' identities, the last one last.
@@ -98,7 +99,7 @@ async fn nothing_goes_to_who_replaced_their_identity_until_the_user_accepts_it()
             Err(BridgeError::IdentityChanged)
         ));
         assert!(matches!(
-            an.send_file(room, "a.txt", "text/plain", vec![1], None)
+            an.send_file(room, file("a.txt", "text/plain", vec![1]), None)
                 .await,
             Err(BridgeError::IdentityChanged)
         ));
