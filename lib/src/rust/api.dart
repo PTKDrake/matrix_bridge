@@ -139,6 +139,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String key,
   });
 
+  /// Verifies this device. It is `IdentityIncomplete` when the key is right but the homeserver has no keys of the
+  /// identity for it: another device must verify this one then.
   Future<void> recover({required String recoveryKey});
 
   /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none
