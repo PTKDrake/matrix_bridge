@@ -739,3 +739,70 @@ async fn account_data_of_a_room_is_none_only_when_the_homeserver_says_so() {
     let answer = an.fetch_room_account_data(&room_id, "test.hidden").await;
     assert_eq!(answer.unwrap(), Some(content));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_edits_pins_and_sends_at_once() {
+    const PINNED: &str = "m.room.pinned_events";
+    let mut server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&binh, &room_id);
+    let message = an.send_text(&room_id, "Họp lúc 3 giờ").await.unwrap();
+    reads(&binh, &room_id, &message, "Họp lúc 3 giờ").await;
+
+    let edit = json!({
+        "msgtype": "m.text",
+        "body": "* Họp lúc 4 giờ",
+        "m.new_content": { "msgtype": "m.text", "body": "Họp lúc 4 giờ" },
+        "m.relates_to": { "rel_type": "m.replace", "event_id": message },
+    });
+    let sent = an
+        .send_now(&room_id, "m.room.message", &edit, "edit-1")
+        .await
+        .unwrap();
+    // As after an answer that was lost.
+    let again = an
+        .send_now(&room_id, "m.room.message", &edit, "edit-1")
+        .await
+        .unwrap();
+    assert_eq!(sent, again);
+    becomes("the edit", &shown, |shown| {
+        let messages = messages(shown);
+        messages.len() == 1
+            && messages[0].is_edited
+            && messages[0].is_encrypted
+            && body(messages[0]) == Some("Họp lúc 4 giờ")
+    })
+    .await;
+    let reaction = json!({
+        "m.relates_to": { "rel_type": "m.annotation", "event_id": message, "key": "👍" },
+    });
+    an.send_now(&room_id, "m.reaction", &reaction, "reaction-1")
+        .await
+        .expect_err("it would go in clear");
+
+    let pinned = json!({ "pinned": [message] });
+    binh.set_room_state(&room_id, PINNED, &pinned)
+        .await
+        .expect_err("only who made the room may pin");
+    an.set_room_state(&room_id, PINNED, &pinned).await.unwrap();
+    eventually("the pin is known", async || {
+        binh.room_state(&room_id, PINNED).await.unwrap().as_ref() == Some(&pinned)
+    })
+    .await;
+
+    server.stop();
+    let started = std::time::Instant::now();
+    assert!(
+        an.send_now(&room_id, "m.room.message", &edit, "edit-2")
+            .await
+            .is_err()
+    );
+    assert!(an.set_room_state(&room_id, PINNED, &pinned).await.is_err());
+    assert!(started.elapsed() < Duration::from_secs(90));
+}

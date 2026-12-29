@@ -122,6 +122,8 @@ async fn a_list_follows_what_is_said_and_read() {
                 .members
                 .iter()
                 .all(|member| member.since.is_some() && !member.is_invited)
+            && room.members[0].power_level >= 100
+            && room.members[1].power_level == 0
     })
     .await;
 

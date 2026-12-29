@@ -470,6 +470,41 @@ impl MatrixDevice {
             .await?)
     }
 
+    /// Sends a message at once, past the queue of `send`, and returns its event ID; no pending message tells of it.
+    /// `content` is a JSON object. Refuses what `send` does, and is `SyncTimeout` when the device is not online: only a sync
+    /// tells who replaced their identity. After a failure the room may have it all the same: trying again with the same
+    /// `transaction_id`, on this device, never sends it twice.
+    pub async fn send_now(
+        &self,
+        room_id: String,
+        event_type: String,
+        content: String,
+        transaction_id: String,
+    ) -> Answer<String> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let content = serde_json::from_str(&content).map_err(invalid)?;
+        Ok(self
+            .client()
+            .send_now(&room_id, &event_type, &content, &transaction_id)
+            .await?)
+    }
+
+    /// Replaces the state event with an empty state key; `room_state` has it after the next sync. `content` is a JSON
+    /// object. State is never encrypted.
+    pub async fn set_room_state(
+        &self,
+        room_id: String,
+        event_type: String,
+        content: String,
+    ) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let content = serde_json::from_str(&content).map_err(invalid)?;
+        Ok(self
+            .client()
+            .set_room_state(&room_id, &event_type, &content)
+            .await?)
+    }
+
     /// Reacts to a message with `key`, in clear as every Matrix client does. Returns the ID of the reaction, with which
     /// `redact` removes it.
     pub async fn react(&self, room_id: String, event_id: String, key: String) -> Answer<String> {
@@ -789,6 +824,9 @@ pub struct MatrixRoomMember {
     /// When their membership last changed.
     pub since: Option<i64>,
     pub is_invited: bool,
+    /// What they may do is what the `m.room.power_levels` of the room ask at most this for; the largest integer for
+    /// who made a room whose version gives them everything.
+    pub power_level: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -848,6 +886,7 @@ impl From<RoomSummary> for MatrixRoomSummary {
                     avatar_url: member.avatar_url,
                     since: member.since.map(u64::cast_signed),
                     is_invited: member.is_invited,
+                    power_level: member.power_level,
                 })
                 .collect(),
             last_message: room.last_message.map(|last| MatrixLastMessage {

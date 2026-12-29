@@ -45,7 +45,7 @@ use crate::{
     devices::keep_asking_for_secrets,
     error::{BridgeError, Result, sdk},
     identities::changed_identities,
-    sending::keep_sending,
+    sending::{SendingGate, keep_sending},
     verification::{Incoming, IncomingVerification, listen},
 };
 
@@ -115,9 +115,10 @@ pub struct BridgeClient {
     sync_state: watch::Sender<SyncState>,
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
     pub(crate) timelines: std::sync::Mutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
-    /// Held while a message is queued, and while the queues are opened or closed. Tells whether they may be open: whether
-    /// the device is online and knows who replaced their identity meanwhile.
-    pub(crate) sending_gate: Arc<tokio::sync::Mutex<bool>>,
+    /// Held while a message is queued, and while the queues are opened or closed.
+    pub(crate) sending_gate: Arc<tokio::sync::Mutex<SendingGate>>,
+    /// Held by what is sent past the queue of a room.
+    pub(crate) sending_alone: std::sync::Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<()>>>>,
     /// Held while the identity or its recovery key is replaced.
     changing_identity: tokio::sync::Mutex<()>,
     sending: std::sync::Mutex<Option<JoinHandle<()>>>,
@@ -171,6 +172,7 @@ impl BridgeClient {
             rooms: std::sync::Mutex::new(None),
             timelines: std::sync::Mutex::default(),
             sending_gate: Arc::default(),
+            sending_alone: std::sync::Mutex::default(),
             changing_identity: tokio::sync::Mutex::default(),
             sending: std::sync::Mutex::new(None),
             secrets: std::sync::Mutex::new(None),
@@ -732,17 +734,16 @@ impl BridgeClient {
         {
             return Err(BridgeError::RoomNotEncrypted);
         }
-        if !changed_identities(&room).await?.is_empty() {
-            return Err(BridgeError::IdentityChanged);
-        }
-        // The sync may have stopped meanwhile.
-        if !self.knows_identities_now().await {
-            return Err(BridgeError::SyncTimeout);
-        }
-        let sent = room
-            .send(RoomMessageEventContent::text_plain(body))
-            .await
-            .map_err(sdk)?;
+        let sent = self
+            .send_alone(room_id, async {
+                if !changed_identities(&room).await?.is_empty() {
+                    return Err(BridgeError::IdentityChanged);
+                }
+                room.send(RoomMessageEventContent::text_plain(body))
+                    .await
+                    .map_err(sdk)
+            })
+            .await?;
         Ok(sent.response.event_id.to_string())
     }
 

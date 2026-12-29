@@ -535,3 +535,91 @@ async fn a_file_that_looks_for_what_it_answers_holds_nothing_else() {
     let (file, ()) = tokio::join!(file, others);
     assert!(file.expect("it gives up").is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_at_once_beside_the_queue_survives_every_new_room_key() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    // Every message gets a key of its own, so two that are encrypted together would share a spent one.
+    let encryption = json!({ "algorithm": "m.megolm.v1.aes-sha2", "rotation_period_msgs": 1 });
+    an.set_room_state(&room_id, "m.room.encryption", &encryption)
+        .await
+        .unwrap();
+    eventually("the setting is known", || async {
+        an.room_state(&room_id, "m.room.encryption").await.unwrap() == Some(encryption.clone())
+    })
+    .await;
+    let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
+    let text = |body: String| json!({ "msgtype": "m.text", "body": body });
+    for n in 0..10 {
+        let (a, b) = (format!("a{n}"), format!("b{n}"));
+        let (a_text, b_text) = (text(a.clone()), text(b.clone()));
+        let queued = format!("q{n}");
+        let ((), one, two, three) = tokio::join!(
+            async {
+                send(&an, &room_id, &queued).await;
+            },
+            an.send_now(&room_id, "m.room.message", &a_text, &a),
+            an.send_now(&room_id, "m.room.message", &b_text, &b),
+            an.send_text(&room_id, "t"),
+        );
+        one.unwrap();
+        two.unwrap();
+        three.unwrap();
+    }
+    becomes("nothing waits", &an_shown, |shown| shown.pending.is_empty()).await;
+    becomes("all is read", &binh_shown, |shown| {
+        shown.arrived().len() == 40
+    })
+    .await;
+}
+
+/// As when the app stops waiting, or something panics.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_at_once_that_is_given_up_leaves_the_queue_open() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&an, &room_id);
+    let content = json!({ "msgtype": "m.text", "body": "bỏ dở" });
+    proxy.fail("/send/m.room.encrypted", Failure::Silence);
+    let given_up = an.send_now(&room_id, "m.room.message", &content, "now-1");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), given_up)
+            .await
+            .is_err()
+    );
+    assert!(!proxy.failed.lock().unwrap().is_empty());
+    proxy.heal();
+    send(&an, &room_id, "sau đó").await;
+    becomes("the queue goes on", &shown, |shown| {
+        shown.pending.is_empty() && !shown.arrived().is_empty()
+    })
+    .await;
+    an.send_now(&room_id, "m.room.message", &content, "now-1")
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn content_that_is_no_object_is_refused() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&an, &room_id);
+    for content in [json!(null), json!("x"), json!([1])] {
+        for event_type in ["m.room.message", "test.other"] {
+            assert!(an.send(&room_id, event_type, &content).await.is_err());
+            let sent = an.send_now(&room_id, event_type, &content, "now-1");
+            assert!(sent.await.is_err());
+        }
+    }
+    assert!(shown.lock().await.pending.is_empty());
+    send(&an, &room_id, "sau đó").await;
+    becomes("the queue goes on", &shown, |shown| {
+        shown.pending.is_empty() && !shown.arrived().is_empty()
+    })
+    .await;
+}
