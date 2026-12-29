@@ -11,8 +11,10 @@ use matrix_sdk::{
         CancelInfo, QrVerification, QrVerificationData, QrVerificationState, VerificationRequest,
         VerificationRequestState,
     },
+    event_handler::EventHandlerDropGuard,
     ruma::events::key::verification::{
         VerificationMethod, cancel::CancelCode, request::ToDeviceKeyVerificationRequestEvent,
+        start::ToDeviceKeyVerificationStartEvent,
     },
 };
 use tokio::sync::broadcast;
@@ -54,6 +56,16 @@ fn cancelled(info: &CancelInfo) -> BridgeError {
 /// Why the code this device shows is of no use.
 fn scanned_instead() -> BridgeError {
     BridgeError::VerificationCancelled("this device scanned the other code instead".to_owned())
+}
+
+/// Whether the other device scanned the code this one shows.
+fn was_scanned(shown: &QrVerificationState) -> bool {
+    matches!(
+        shown,
+        QrVerificationState::Scanned
+            | QrVerificationState::Confirmed
+            | QrVerificationState::Done { .. }
+    )
 }
 
 /// Waits until a verification is done, or fails when it was cancelled.
@@ -100,6 +112,7 @@ impl IncomingVerification {
             return Err(cancelled(&info));
         }
         Ok(VerificationFlow {
+            client: self.client.clone(),
             request: self.request.clone(),
             codes: self.codes.clone(),
         })
@@ -212,6 +225,7 @@ impl BridgeClient {
             .map_err(sdk)?;
         *asked = Some(request.clone());
         Ok(VerificationFlow {
+            client: self.sdk().clone(),
             request,
             codes: Arc::default(),
         })
@@ -226,6 +240,8 @@ struct Codes {
     made: tokio::sync::Mutex<MadeCodes>,
     /// Whether this device scanned the code of the other one, which voids the code it shows itself.
     has_scanned: AtomicBool,
+    /// Whether the other device told that it scanned the code of this one, while this one scanned too.
+    was_scanned: AtomicBool,
 }
 
 #[derive(Default)]
@@ -233,9 +249,12 @@ struct MadeCodes {
     shown: Option<QrVerification>,
     /// With the bytes that were scanned.
     scanned: Option<(Vec<u8>, QrVerification)>,
+    /// Follows whether the other device scanned as well.
+    both: Option<EventHandlerDropGuard>,
 }
 
 pub struct VerificationFlow {
+    client: Client,
     request: VerificationRequest,
     codes: Arc<Codes>,
 }
@@ -298,7 +317,8 @@ impl VerificationFlow {
     }
 
     /// Takes the bytes of the QR code the other device shows, and tells it the code was scanned. Scanning the same code
-    /// again, as a camera does, gives the same scan. `InvalidQrCode` changes nothing, so another code can be scanned.
+    /// again, as a camera does, gives the same scan. `InvalidQrCode` changes nothing, so another code can be scanned;
+    /// it is also the answer once the other device scanned the code of this one.
     pub async fn scan_qr(&self, bytes: &[u8]) -> Result<QrFlow> {
         let data = QrVerificationData::from_bytes(bytes).map_err(|_| BridgeError::InvalidQrCode)?;
         let mut made = self.codes.made.lock().await;
@@ -308,6 +328,15 @@ impl VerificationFlow {
             }
             return Ok(self.code(qr.clone(), false));
         }
+        // The other device was faster, and the user confirms its scan: a late one would take the place of that.
+        if made
+            .shown
+            .as_ref()
+            .is_some_and(|qr| was_scanned(&qr.state()))
+        {
+            return Err(BridgeError::InvalidQrCode);
+        }
+        let both = made.shown.is_some().then(|| self.end_when_both_scan());
         let qr = self
             .request
             .scan_qr_code(data)
@@ -318,8 +347,40 @@ impl VerificationFlow {
             })?
             .ok_or(BridgeError::UnsupportedVerification)?;
         made.scanned = Some((bytes.to_owned(), qr.clone()));
+        made.both = both;
         self.codes.has_scanned.store(true, Ordering::SeqCst);
+        if self.codes.was_scanned.load(Ordering::SeqCst) {
+            let _ = self.request.cancel().await;
+        }
         Ok(self.code(qr, false))
+    }
+
+    /// Two devices that scan each other at the same moment both wait for the other to confirm, and the SDK ignores that
+    /// each was told of a scan. Neither trusts the other yet, so the verification ends and can be asked for again.
+    fn end_when_both_scan(&self) -> EventHandlerDropGuard {
+        let flow_id = self.request.flow_id().to_owned();
+        // The guard is part of the codes.
+        let codes = Arc::downgrade(&self.codes);
+        let handler = self.client.add_event_handler(
+            move |event: ToDeviceKeyVerificationStartEvent, client: Client| async move {
+                let Some(codes) = codes.upgrade() else { return };
+                if event.content.transaction_id != flow_id {
+                    return;
+                }
+                codes.was_scanned.store(true, Ordering::SeqCst);
+                if !codes.has_scanned.load(Ordering::SeqCst) {
+                    return;
+                }
+                let request = client
+                    .encryption()
+                    .get_verification_request(&event.sender, &flow_id)
+                    .await;
+                if let Some(request) = request {
+                    let _ = request.cancel().await;
+                }
+            },
+        );
+        self.client.event_handler_drop_guard(handler)
     }
 
     fn code(&self, qr: QrVerification, is_shown: bool) -> QrFlow {
@@ -352,15 +413,7 @@ impl QrFlow {
     /// Waits until the other device has scanned the code of this one; the user then confirms it. Returns as well when
     /// that was confirmed already, as by another part of the app.
     pub async fn scanned(&self) -> Result<()> {
-        self.wait(|state| {
-            matches!(
-                state,
-                QrVerificationState::Scanned
-                    | QrVerificationState::Confirmed
-                    | QrVerificationState::Done { .. }
-            )
-        })
-        .await
+        self.wait(was_scanned).await
     }
 
     /// Ends the verification when the other device cannot be told, as it cannot be told twice.
