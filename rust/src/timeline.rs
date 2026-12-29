@@ -300,6 +300,7 @@ async fn read(
     let mut places = HashMap::new();
     let mut read_to: HashMap<String, (usize, Option<u64>)> = HashMap::new();
 
+    let redactions = redactions(&events);
     for (order, event) in events.iter().enumerate() {
         let (Some(event_id), Some(sender), Some(sent_at)) =
             (event.event_id(), event.sender(), event.timestamp())
@@ -308,8 +309,17 @@ async fn read(
         };
         let sent_at: u64 = sent_at.get().into();
         if is_item(event) {
-            items.push(item(event, event_id, sender.to_string(), sent_at));
-        } else if let Some(relation) = relation(event)
+            let taken_back =
+                taken_back(event).or_else(|| redactions.get(event_id.as_str()).cloned());
+            items.push(item(
+                event,
+                event_id,
+                sender.to_string(),
+                sent_at,
+                taken_back,
+            ));
+        } else if !redactions.contains_key(event_id.as_str())
+            && let Some(relation) = relation(event)
             && let Some(target) = relation["event_id"].as_str()
         {
             if relation["rel_type"] == "m.replace" {
@@ -415,8 +425,13 @@ async fn read(
     Ok(items)
 }
 
-fn item(event: &TimelineEvent, event_id: &EventId, sender: String, sent_at: u64) -> TimelineItem {
-    let taken_back = taken_back(event);
+fn item(
+    event: &TimelineEvent,
+    event_id: &EventId,
+    sender: String,
+    sent_at: u64,
+    taken_back: Option<TakenBack>,
+) -> TimelineItem {
     let message = content(event);
     let is_kept =
         taken_back.is_none() || matches!(&message, Message::Content(event) if is_state(event));
@@ -474,6 +489,32 @@ fn taken_back(event: &TimelineEvent) -> Option<TakenBack> {
         by: redaction["sender"].as_str().unwrap_or_default().to_owned(),
         at: redaction["origin_server_ts"].as_u64().unwrap_or_default(),
     })
+}
+
+/// The events that were taken back among `events`. The SDK leaves one as it is when its content is not what Matrix allows,
+/// such as a number with a fraction, which the homeserver cannot see in an encrypted event.
+///
+/// An encrypted event takes nothing back: the homeserver could not check whether its sender may.
+pub(crate) fn redactions(events: &[TimelineEvent]) -> HashMap<String, TakenBack> {
+    events
+        .iter()
+        .filter(|event| {
+            !is_encrypted(event) && event_type(event).as_deref() == Some("m.room.redaction")
+        })
+        .filter_map(|event| {
+            let raw = event.raw();
+            let target = raw.get_field::<String>("redacts").ok().flatten();
+            let target = target.or_else(|| {
+                let content: Value = raw.get_field("content").ok()??;
+                Some(content.get("redacts")?.as_str()?.to_owned())
+            })?;
+            let taken_back = TakenBack {
+                by: event.sender()?.to_string(),
+                at: event.timestamp()?.get().into(),
+            };
+            Some((target, taken_back))
+        })
+        .collect()
 }
 
 /// The new content, when it is by the sender of the message and as well protected as that was.

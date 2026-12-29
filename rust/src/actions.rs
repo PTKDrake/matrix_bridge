@@ -1,0 +1,168 @@
+//! What a user does to a message that is there: reacting to it, taking it back, and hiding it for themselves.
+
+use std::time::Duration;
+
+use matrix_sdk::{
+    config::RequestConfig,
+    ruma::{
+        EventId, OwnedUserId, RoomId, TransactionId,
+        api::client::{
+            config::{get_room_account_data, set_room_account_data},
+            message::send_message_event,
+            redact::redact_event,
+            relations::get_relating_events_with_rel_type_and_event_type::v1 as relations,
+        },
+        api::error::ErrorKind,
+        events::{
+            RoomAccountDataEventType, TimelineEventType,
+            reaction::ReactionEventContent,
+            relation::{Annotation, RelationType},
+        },
+        uint,
+    },
+};
+use serde_json::Value;
+
+use crate::{
+    BridgeClient,
+    account_data::object,
+    error::{BridgeError, Result, sdk},
+};
+
+/// The user waits for the answer, so it comes soon, also when the network is gone.
+pub(crate) fn soon() -> RequestConfig {
+    RequestConfig::new()
+        .retry_limit(2)
+        .timeout(Duration::from_secs(15))
+}
+
+impl BridgeClient {
+    /// Reacts to a message with `key`, in clear as every Matrix client does: the homeserver sees the reaction. Returns
+    /// its event ID, with which `redact` removes it; also that of one the message has already.
+    pub async fn react(&self, room_id: &RoomId, event_id: &EventId, key: &str) -> Result<String> {
+        let content =
+            ReactionEventContent::new(Annotation::new(event_id.to_owned(), key.to_owned()));
+        let request = send_message_event::v3::Request::new(
+            room_id.to_owned(),
+            TransactionId::new(),
+            &content,
+        )
+        .map_err(sdk)?;
+        let sent = self.client.send(request).with_request_config(soon()).await;
+        match sent {
+            Ok(sent) => Ok(sent.event_id.to_string()),
+            // The answer to an attempt before may have been lost.
+            Err(error)
+                if error.client_api_error_kind() == Some(&ErrorKind::DuplicateAnnotation) =>
+            {
+                let known = self.own_reaction(room_id, event_id, key).await?;
+                known.ok_or_else(|| sdk(error))
+            }
+            Err(error) => Err(sdk(error)),
+        }
+    }
+
+    /// The reaction of the user with `key`, as the homeserver has it: the device may not have heard of it yet.
+    async fn own_reaction(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        key: &str,
+    ) -> Result<Option<String>> {
+        let user_id = self.user_id()?;
+        let mut request = relations::Request::new(
+            room_id.to_owned(),
+            event_id.to_owned(),
+            RelationType::Annotation,
+            TimelineEventType::Reaction,
+        );
+        request.limit = Some(uint!(100));
+        loop {
+            let page = self.client.send(request.clone());
+            let page = page.with_request_config(soon()).await.map_err(sdk)?;
+            for event in page.chunk {
+                let event: Value = event.deserialize_as_unchecked().map_err(sdk)?;
+                if event["sender"] == user_id.as_str()
+                    && event["content"]["m.relates_to"]["key"] == key
+                {
+                    return Ok(event["event_id"].as_str().map(str::to_owned));
+                }
+            }
+            if page.next_batch.is_none() {
+                return Ok(None);
+            }
+            request.from = page.next_batch;
+        }
+    }
+
+    /// Takes an event of the user back, for everyone: a message, or a reaction. One already taken back stays so.
+    pub async fn redact(&self, room_id: &RoomId, event_id: &EventId) -> Result<()> {
+        let request = redact_event::v3::Request::new(
+            room_id.to_owned(),
+            event_id.to_owned(),
+            TransactionId::new(),
+        );
+        self.client
+            .send(request)
+            .with_request_config(soon())
+            .await
+            .map_err(sdk)?;
+        Ok(())
+    }
+
+    /// The content of one piece of account data of a room, as the homeserver has it now.
+    pub async fn fetch_room_account_data(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+    ) -> Result<Option<Value>> {
+        let request = get_room_account_data::v3::Request::new(
+            self.user_id()?,
+            room_id.to_owned(),
+            RoomAccountDataEventType::from(event_type),
+        );
+        let answer = self.client.send(request).with_request_config(soon()).await;
+        match answer {
+            Ok(answer) => answer
+                .account_data
+                .deserialize_as_unchecked()
+                .map(Some)
+                .map_err(sdk),
+            Err(error)
+                // What stands before a homeserver that is gone may say 404 as well.
+                if error.client_api_error_kind() == Some(&ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(sdk(error)),
+        }
+    }
+
+    /// Replaces one piece of account data of a room. `rooms` has it after the next sync.
+    pub async fn set_room_account_data(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+        content: &Value,
+    ) -> Result<()> {
+        let request = set_room_account_data::v3::Request::new_raw(
+            self.user_id()?,
+            room_id.to_owned(),
+            RoomAccountDataEventType::from(event_type),
+            object(content)?,
+        );
+        self.client
+            .send(request)
+            .with_request_config(soon())
+            .await
+            .map_err(sdk)?;
+        Ok(())
+    }
+
+    fn user_id(&self) -> Result<OwnedUserId> {
+        self.client
+            .user_id()
+            .map(ToOwned::to_owned)
+            .ok_or(BridgeError::NotVerified)
+    }
+}

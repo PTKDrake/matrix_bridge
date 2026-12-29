@@ -98,7 +98,8 @@ async fn nothing_goes_to_who_replaced_their_identity_until_the_user_accepts_it()
             Err(BridgeError::IdentityChanged)
         ));
         assert!(matches!(
-            an.send_file(room, "a.txt", "text/plain", vec![1]).await,
+            an.send_file(room, "a.txt", "text/plain", vec![1], None)
+                .await,
             Err(BridgeError::IdentityChanged)
         ));
     }

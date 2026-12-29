@@ -292,18 +292,20 @@ impl MatrixDevice {
         Ok(self.client().send(&room_id, &event_type, &content).await?)
     }
 
-    /// Queues a file as `send` does a message.
+    /// Queues a file as `send` does a message. With `reply_to`, the ID of a message, it answers that one.
     pub async fn send_file(
         &self,
         room_id: String,
         name: String,
         mime_type: String,
         data: Vec<u8>,
+        reply_to: Option<String>,
     ) -> Answer<String> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let reply_to = reply_to.map(EventId::parse).transpose().map_err(invalid)?;
         Ok(self
             .client()
-            .send_file(&room_id, &name, &mime_type, data)
+            .send_file(&room_id, &name, &mime_type, data, reply_to)
             .await?)
     }
 
@@ -465,6 +467,50 @@ impl MatrixDevice {
         Ok(self
             .client()
             .mark_read_to(&room_id, &event_id, private)
+            .await?)
+    }
+
+    /// Reacts to a message with `key`, in clear as every Matrix client does. Returns the ID of the reaction, with which
+    /// `redact` removes it.
+    pub async fn react(&self, room_id: String, event_id: String, key: String) -> Answer<String> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let event_id = EventId::parse(event_id).map_err(invalid)?;
+        Ok(self.client().react(&room_id, &event_id, &key).await?)
+    }
+
+    /// Takes a message or a reaction of the user back, for everyone. One already taken back stays so.
+    pub async fn redact(&self, room_id: String, event_id: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let event_id = EventId::parse(event_id).map_err(invalid)?;
+        Ok(self.client().redact(&room_id, &event_id).await?)
+    }
+
+    /// The content of one piece of account data of a room as JSON, as the homeserver has it now.
+    pub async fn fetch_room_account_data(
+        &self,
+        room_id: String,
+        event_type: String,
+    ) -> Answer<Option<String>> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let content = self
+            .client()
+            .fetch_room_account_data(&room_id, &event_type)
+            .await?;
+        Ok(content.map(|content| content.to_string()))
+    }
+
+    /// Replaces one piece of account data of a room with a JSON object. `rooms` has it after the next sync.
+    pub async fn set_room_account_data(
+        &self,
+        room_id: String,
+        event_type: String,
+        content: String,
+    ) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let content = serde_json::from_str(&content).map_err(invalid)?;
+        Ok(self
+            .client()
+            .set_room_account_data(&room_id, &event_type, &content)
             .await?)
     }
 

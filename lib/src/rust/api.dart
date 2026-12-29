@@ -46,6 +46,12 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// As `account_data`, as the homeserver has it now.
   Future<String?> fetchAccountData({required String eventType});
 
+  /// The content of one piece of account data of a room as JSON, as the homeserver has it now.
+  Future<String?> fetchRoomAccountData({
+    required String roomId,
+    required String eventType,
+  });
+
   /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. It is `IdentityExists`, and
   /// changes nothing, when the identity was replaced or finished, or this device verified, since the reset began. When
   /// the homeserver refuses, everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on. When only the
@@ -125,6 +131,14 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required bool inviteAgain,
   });
 
+  /// Reacts to a message with `key`, in clear as every Matrix client does. Returns the ID of the reaction, with which
+  /// `redact` removes it.
+  Future<String> react({
+    required String roomId,
+    required String eventId,
+    required String key,
+  });
+
   /// Verifies this device. It is `IdentityIncomplete` when the key is right but the homeserver has no keys of the
   /// identity for it: another device must verify this one then.
   Future<void> recover({required String recoveryKey});
@@ -133,6 +147,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// none once another device replaced it, or when the homeserver has no private keys of the identity for it. Asks the
   /// homeserver. A passphrase is a `MalformedRecoveryKey`.
   Future<String?> recoveryKeyId({required String recoveryKey});
+
+  /// Takes a message or a reaction of the user back, for everyone. One already taken back stays so.
+  Future<void> redact({required String roomId, required String eventId});
 
   Future<MatrixVerification> requestVerification();
 
@@ -170,12 +187,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String content,
   });
 
-  /// Queues a file as `send` does a message.
+  /// Queues a file as `send` does a message. With `reply_to`, the ID of a message, it answers that one.
   Future<String> sendFile({
     required String roomId,
     required String name,
     required String mimeType,
     required List<int> data,
+    String? replyTo,
   });
 
   /// Returns the event ID. It is `SyncTimeout` when the device is not online.
@@ -183,6 +201,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Replaces one piece of account data with a JSON object. `account_data` has it after the next sync.
   Future<void> setAccountData({
+    required String eventType,
+    required String content,
+  });
+
+  /// Replaces one piece of account data of a room with a JSON object. `rooms` has it after the next sync.
+  Future<void> setRoomAccountData({
+    required String roomId,
     required String eventType,
     required String content,
   });

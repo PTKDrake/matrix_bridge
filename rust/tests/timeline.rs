@@ -3,7 +3,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use matrix_bridge::{
-    BridgeClient, Message, TimelineItem,
+    BridgeClient, Message, RoomsRequest, TimelineItem,
     matrix_sdk::ruma::{
         EventId, RoomId, TransactionId,
         api::client::message::send_message_event,
@@ -14,7 +14,7 @@ use matrix_bridge::{
     },
 };
 use serde_json::json;
-use support::{Homeserver, encrypted_room, eventually, reads};
+use support::{Failure, Homeserver, Proxy, encrypted_room, eventually, reads};
 use tokio::sync::Mutex;
 
 /// The timeline as an app has it after applying every update.
@@ -526,4 +526,216 @@ async fn missing_many_messages_does_not_lose_those_before() {
             .eq(expected.iter().map(|text| Some(text.as_str())))
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_reacts_takes_back_and_hides() {
+    const HIDDEN: &str = "test.hidden";
+    let mut server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&an, &room_id);
+    let message = an.send_text(&room_id, "Họp lúc 3 giờ").await.unwrap();
+    let message = EventId::parse(&message).unwrap();
+    reads(&binh, &room_id, message.as_str(), "Họp lúc 3 giờ").await;
+
+    let first = binh.react(&room_id, &message, "👍").await.unwrap();
+    let second = binh.react(&room_id, &message, "❤️").await.unwrap();
+    becomes("both reactions", &shown, |shown| {
+        messages(shown).first().is_some_and(|message| {
+            let reactions = &message.reactions;
+            reactions.len() == 2 && reactions[0].event_id == first && reactions[1].key == "❤️"
+        })
+    })
+    .await;
+    let first = EventId::parse(&first).unwrap();
+    binh.redact(&room_id, &first).await.unwrap();
+    // As after an answer that was lost.
+    binh.redact(&room_id, &first).await.unwrap();
+    becomes("one reaction", &shown, |shown| {
+        let reactions = &messages(shown)[0].reactions;
+        reactions.len() == 1 && reactions[0].event_id == second
+    })
+    .await;
+
+    binh.redact(&room_id, &message)
+        .await
+        .expect_err("the message of someone else");
+    an.redact(&room_id, &message).await.unwrap();
+    becomes("taken back", &shown, |shown| {
+        messages(shown)[0].message.is_none()
+    })
+    .await;
+
+    let again = server.device("binh", "BINH2").await;
+    assert_eq!(
+        binh.fetch_room_account_data(&room_id, HIDDEN)
+            .await
+            .unwrap(),
+        None
+    );
+    for ids in [json!([message]), json!([message, first])] {
+        let content = json!({ "event_ids": ids });
+        binh.set_room_account_data(&room_id, HIDDEN, &content)
+            .await
+            .unwrap();
+        assert_eq!(
+            again
+                .fetch_room_account_data(&room_id, HIDDEN)
+                .await
+                .unwrap(),
+            Some(content)
+        );
+    }
+
+    server.stop();
+    let started = std::time::Instant::now();
+    assert!(binh.react(&room_id, &message, "👍").await.is_err());
+    assert!(
+        binh.fetch_room_account_data(&room_id, HIDDEN)
+            .await
+            .is_err()
+    );
+    assert!(started.elapsed() < Duration::from_secs(60));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_homeserver_tells_what_was_taken_back() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&binh, &room_id);
+    let body_of = |body: &str| json!({ "msgtype": "m.text", "body": body });
+
+    // Matrix allows no such number, but the homeserver cannot see it.
+    let content = json!({ "msgtype": "m.text", "body": "bí mật", "ratio": 1.5 });
+    an.send(&room_id, "m.room.message", &content).await.unwrap();
+    becomes("the message", &shown, |shown| {
+        bodies(shown) == [Some("bí mật")]
+    })
+    .await;
+    let message = messages(&*shown.lock().await)[0].event_id.clone();
+    let message = EventId::parse(&message).unwrap();
+    an.redact(&room_id, &message).await.unwrap();
+    becomes("taken back", &shown, |shown| {
+        let item = messages(shown)[0];
+        item.message.is_none()
+            && item
+                .taken_back
+                .as_ref()
+                .is_some_and(|taken_back| taken_back.by == "@an:bridge.test" && taken_back.at > 0)
+    })
+    .await;
+    let mut lists = binh.rooms(RoomsRequest::default());
+    let list = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let list = lists.recv().await.unwrap();
+            let last = list.rooms.iter().find_map(|room| room.last_message.clone());
+            if let Some(last) = last {
+                return last;
+            }
+        }
+    });
+    let last = list.await.unwrap();
+    assert_eq!(
+        (last.event_id.as_str(), last.message),
+        (message.as_str(), None)
+    );
+
+    // An encrypted event takes nothing back here: the homeserver could not check it.
+    let content = json!({ "msgtype": "m.text", "body": "của An", "ratio": 1.5 });
+    an.send(&room_id, "m.room.message", &content).await.unwrap();
+    becomes("another message", &shown, |shown| {
+        messages(shown).len() == 2
+    })
+    .await;
+    let target = messages(&*shown.lock().await)[1].event_id.clone();
+    let forged = json!({ "redacts": target, "reason": "x" });
+    binh.send(&room_id, "m.room.redaction", &forged)
+        .await
+        .unwrap();
+    binh.send(&room_id, "m.room.message", &body_of("sau"))
+        .await
+        .unwrap();
+    becomes("what came after", &shown, |shown| {
+        bodies(shown) == [None, Some("của An"), Some("sau")]
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reaction_that_is_there_already_is_returned() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    an.create_identity().await.unwrap();
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&binh, &room_id);
+    let message = an.send_text(&room_id, "Họp lúc 3 giờ").await.unwrap();
+    let message = EventId::parse(&message).unwrap();
+    let first = binh.react(&room_id, &message, "👍").await.unwrap();
+    becomes("the reaction", &shown, |shown| {
+        messages(shown)
+            .first()
+            .is_some_and(|item| item.reactions.len() == 1)
+    })
+    .await;
+    // As after an answer that was lost.
+    let again = binh.react(&room_id, &message, "👍").await.unwrap();
+    assert_eq!(first, again);
+
+    // Also before a sync brought it, and among those of others.
+    binh.stop_sync().await;
+    let other = binh.react(&room_id, &message, "❤️").await.unwrap();
+    an.react(&room_id, &message, "❤️").await.unwrap();
+    assert_eq!(binh.react(&room_id, &message, "❤️").await.unwrap(), other);
+    for number in 0..120 {
+        an.react(&room_id, &message, &format!("{number}"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(binh.react(&room_id, &message, "❤️").await.unwrap(), other);
+    // One that was taken back is not there.
+    let other = EventId::parse(other).unwrap();
+    binh.redact(&room_id, &other).await.unwrap();
+    let new = binh.react(&room_id, &message, "❤️").await.unwrap();
+    assert_ne!(new, other);
+    assert_eq!(binh.react(&room_id, &message, "❤️").await.unwrap(), new);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_data_of_a_room_is_none_only_when_the_homeserver_says_so() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device("an", "AN1").await;
+    let binh = server.device("binh", "BINH1").await;
+    an.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    let content = json!({ "event_ids": ["$a"] });
+    an.set_room_account_data(&room_id, "test.hidden", &content)
+        .await
+        .unwrap();
+    proxy.fail("/account_data/", Failure::Status("404 Not Found"));
+    let answer = an.fetch_room_account_data(&room_id, "test.hidden").await;
+    assert!(answer.is_err(), "{answer:?}");
+    proxy.heal();
+    for content in [json!([]), json!("text"), json!(null)] {
+        let refused = an.set_room_account_data(&room_id, "test.hidden", &content);
+        assert!(refused.await.is_err(), "{content}");
+    }
+    let answer = an.fetch_room_account_data(&room_id, "test.hidden").await;
+    assert_eq!(answer.unwrap(), Some(content));
 }

@@ -7,6 +7,7 @@
 #![recursion_limit = "256"]
 
 mod account_data;
+mod actions;
 #[cfg(target_os = "android")]
 mod android;
 pub mod api;
