@@ -2,7 +2,7 @@ mod support;
 
 use matrix_bridge::{
     BridgeClient, BridgeError, DeviceTrust, IncomingVerification, Message, VerificationFlow,
-    matrix_sdk::ruma::EventId,
+    matrix_sdk::ruma::{EventId, serde::Raw},
 };
 use serde_json::json;
 use support::{Homeserver, JWT_LOGIN, encrypted_room, eventually, invite, read, reads, token};
@@ -148,6 +148,31 @@ async fn a_device_nobody_verified_neither_reads_nor_sends_until_it_gets_the_reco
     ));
     third.recover(&replaced).await.unwrap();
     reads(&third, &room, &before, "trước khi có máy mới").await;
+}
+
+/// The homeserver keeps the secret storage, and may lose or withhold what is in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_that_opens_nothing_verifies_nothing() {
+    let server = Homeserver::start().await;
+    let first = server.device("an", "AN1").await;
+    let recovery_key = first.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+    for name in ["master", "self_signing", "user_signing"] {
+        let secret = format!("m.cross_signing.{name}");
+        let nothing = json!({ "encrypted": {} });
+        let nothing = Raw::new(&nothing).unwrap().cast_unchecked();
+        let account = first.sdk().account();
+        account
+            .set_account_data_raw(secret.into(), nothing)
+            .await
+            .unwrap();
+    }
+    let result = new.recover(&recovery_key).await;
+    assert!(
+        matches!(result, Err(BridgeError::IdentityIncomplete)),
+        "{result:?}"
+    );
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Unverified);
 }
 
 /// A device ignores the verification request of one it has not heard of.
