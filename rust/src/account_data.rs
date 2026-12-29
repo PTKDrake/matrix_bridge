@@ -1,12 +1,16 @@
 use futures_util::stream;
 use matrix_sdk::ruma::{
+    api::client::keys::get_keys::v3 as get_keys,
     events::{
         AnyGlobalAccountDataEvent, EventContentFromType, GlobalAccountDataEventType,
-        secret_storage::key::SecretStorageKeyEventContent,
+        secret::request::SecretName, secret_storage::key::SecretStorageKeyEventContent,
     },
     serde::Raw,
 };
-use matrix_sdk_base::crypto::secret_storage::SecretStorageKey;
+use matrix_sdk_base::crypto::{
+    secret_storage::{AesHmacSha2EncryptedData, SecretStorageKey},
+    vodozemac::Ed25519SecretKey,
+};
 use serde_json::{Map, Value, value::to_raw_value};
 use tokio::sync::mpsc;
 
@@ -56,7 +60,8 @@ impl BridgeClient {
         Ok(())
     }
 
-    /// The types of the account data every sync brings from now on; `account_data` has the new content by then.
+    /// The types of the account data every sync brings from now on. `account_data` has the new content by then, unless
+    /// it is not what a type of the Matrix specification should have: ask `fetch_account_data` when an emptied one matters.
     pub fn account_data_changes(&self) -> mpsc::UnboundedReceiver<String> {
         let client = self.sdk();
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -79,9 +84,16 @@ impl BridgeClient {
         ))
     }
 
-    /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none
-    /// after another device replaced it. Asks the homeserver.
+    /// The ID of the key of secret storage that this recovery key is, while it brings the identity of the account back;
+    /// none once another device replaced it, or when the homeserver has no private keys of the identity for it. Asks the
+    /// homeserver. A passphrase is a `MalformedRecoveryKey`.
     pub async fn recovery_key_id(&self, recovery_key: &str) -> Result<Option<String>> {
+        // A key that is right for nothing: what is not refused for its form is refused as another key.
+        let example = SecretStorageKey::new().event_content().clone();
+        match SecretStorageKey::from_account_data(recovery_key, example).map_err(decode_error) {
+            Ok(_) | Err(BridgeError::WrongRecoveryKey) => {}
+            Err(error) => return Err(error),
+        }
         // Account data cannot be deleted: what was taken back is an empty object.
         let default = self.fetch_account_data("m.secret_storage.default_key");
         let default = default.await?.unwrap_or_default();
@@ -92,16 +104,61 @@ impl BridgeClient {
         let event_type = event_type.to_string();
         let key = self.fetch_account_data(&event_type).await?;
         // Without both of these the SDK takes every key for the right one.
-        let Some(key) = key.filter(|key| key["iv"].is_string() && key["mac"].is_string()) else {
+        let Some(mut key) = key.filter(|key| key["iv"].is_string() && key["mac"].is_string())
+        else {
             return Ok(None);
         };
+        // With it the SDK would first try the recovery key as a passphrase.
+        if let Some(key) = key.as_object_mut() {
+            key.remove("passphrase");
+        }
         let key = to_raw_value(&key).map_err(sdk)?;
         let key = SecretStorageKeyEventContent::from_parts(&event_type, &key).map_err(sdk)?;
-        match SecretStorageKey::from_account_data(recovery_key, key).map_err(decode_error) {
-            Ok(_) => Ok(Some(key_id)),
-            Err(BridgeError::WrongRecoveryKey) => Ok(None),
-            Err(error) => Err(error),
+        let key = match SecretStorageKey::from_account_data(recovery_key, key) {
+            Ok(key) => key,
+            Err(error) => {
+                return match decode_error(error) {
+                    BridgeError::WrongRecoveryKey => Ok(None),
+                    error => Err(error),
+                };
+            }
+        };
+        Ok(self.opens_identity(&key).await?.then_some(key_id))
+    }
+
+    /// Whether the homeserver has, for this key, the private keys of the identity it tells others of.
+    async fn opens_identity(&self, key: &SecretStorageKey) -> Result<bool> {
+        let user_id = self.sdk().user_id().ok_or(BridgeError::NotVerified)?;
+        let mut request = get_keys::Request::new();
+        request.device_keys.insert(user_id.to_owned(), Vec::new());
+        let public = self.sdk().send(request).await.map_err(sdk)?;
+        for (name, public) in [
+            (SecretName::CrossSigningMasterKey, &public.master_keys),
+            (
+                SecretName::CrossSigningSelfSigningKey,
+                &public.self_signing_keys,
+            ),
+            (
+                SecretName::CrossSigningUserSigningKey,
+                &public.user_signing_keys,
+            ),
+        ] {
+            let Some(public) = public.get(user_id) else {
+                return Ok(false);
+            };
+            let public: Value = public.deserialize_as_unchecked().map_err(sdk)?;
+            let secret = self.fetch_account_data(name.as_str()).await?;
+            let private = secret.and_then(|secret| private_key(key, &name, &secret));
+            let is_same = private.is_some_and(|private| {
+                let of_private = private.public_key().to_base64();
+                let keys = public["keys"].as_object();
+                keys.is_some_and(|keys| keys.values().any(|key| *key == of_private))
+            });
+            if !is_same {
+                return Ok(false);
+            }
         }
+        Ok(true)
     }
 }
 
@@ -109,4 +166,16 @@ impl BridgeClient {
 pub(crate) fn object<T>(content: &Value) -> Result<Raw<T>> {
     let content: Map<String, Value> = serde_json::from_value(content.clone()).map_err(sdk)?;
     Ok(Raw::from_json(to_raw_value(&content).map_err(sdk)?))
+}
+
+/// The private key in the content of a secret, when this key of secret storage opens it.
+fn private_key(
+    key: &SecretStorageKey,
+    name: &SecretName,
+    secret: &Value,
+) -> Option<Ed25519SecretKey> {
+    let encrypted = secret["encrypted"][key.key_id()].clone();
+    let encrypted: AesHmacSha2EncryptedData = serde_json::from_value(encrypted).ok()?;
+    let private = key.decrypt(&encrypted, name).ok()?;
+    Ed25519SecretKey::from_base64(std::str::from_utf8(&private).ok()?).ok()
 }
