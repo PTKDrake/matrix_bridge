@@ -761,26 +761,30 @@ async fn a_file_that_is_uploaded_already_says_so_when_the_room_is_opened_again()
     let (an, binh) = pair(&server).await;
     let room_id = encrypted_room(&an, &binh).await;
     let uploaded = |shown: &Shown| shown.pending.first().map(|message| message.uploaded);
-    let shown = timeline(&an, &room_id);
-    proxy.fail("/send/m.room.encrypted/", Failure::Break);
-    let sent = an.send_file(&room_id, file("a.txt", "text/plain", vec![1; 1000]), None);
-    sent.await.unwrap();
-    becomes("it is uploaded", &shown, |shown| {
-        uploaded(shown) == Some(Some(100))
-    })
-    .await;
-    eventually("its message does not go", || async {
-        !proxy.failed.lock().unwrap().is_empty()
-    })
-    .await;
-    let again = timeline(&an, &room_id);
-    becomes("it is pending", &again, |shown| !shown.pending.is_empty()).await;
-    assert_eq!(uploaded(&*again.lock().await), Some(Some(100)));
-    proxy.heal();
-    becomes("it arrives", &again, |shown| {
-        shown.arrived() == ["a.txt"] && shown.pending.is_empty()
-    })
-    .await;
+    // Of an empty one the SDK tells no progress.
+    for (count, size) in [1000, 0].into_iter().enumerate() {
+        let shown = timeline(&an, &room_id);
+        proxy.fail("/send/m.room.encrypted/", Failure::Break);
+        let sent = an.send_file(&room_id, file("a.txt", "text/plain", vec![1; size]), None);
+        sent.await.unwrap();
+        becomes("it is uploaded", &shown, |shown| {
+            uploaded(shown) == Some(Some(100))
+        })
+        .await;
+        proxy.failed.lock().unwrap().clear();
+        eventually("its message does not go", || async {
+            !proxy.failed.lock().unwrap().is_empty()
+        })
+        .await;
+        let again = timeline(&an, &room_id);
+        becomes("it is pending", &again, |shown| !shown.pending.is_empty()).await;
+        assert_eq!(uploaded(&*again.lock().await), Some(Some(100)));
+        proxy.heal();
+        becomes("it arrives", &again, |shown| {
+            shown.arrived().len() == count + 1 && shown.pending.is_empty()
+        })
+        .await;
+    }
 }
 
 /// As when the app stops waiting, or something panics.

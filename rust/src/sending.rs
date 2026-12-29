@@ -627,7 +627,11 @@ async fn forward(
                 }
                 uploaded.insert(related_to.clone(), percent);
             }
-            Ok(RoomSendQueueUpdate::SendError { transaction_id, .. }) => {
+            Ok(
+                RoomSendQueueUpdate::SendError { transaction_id, .. }
+                | RoomSendQueueUpdate::SentEvent { transaction_id, .. }
+                | RoomSendQueueUpdate::CancelledLocalEvent { transaction_id },
+            ) => {
                 uploaded.remove(transaction_id);
             }
             _ => {}
@@ -773,8 +777,9 @@ impl Outbox {
         }
         self.cancelled.clear();
         for message in &mut all {
+            // What the message says is certain: an empty file has no progress to tell.
             let uploaded = self.uploaded.get(&message.transaction_id).copied();
-            message.uploaded = uploaded.or(message.uploaded);
+            message.uploaded = message.uploaded.or(uploaded);
         }
         self.uploaded
             .retain(|id, _| all.iter().any(|message| message.transaction_id == *id));
@@ -878,9 +883,10 @@ mod tests {
             };
             sender.send(update).unwrap();
             if current == 10 {
+                // Of another message.
                 let sent = RoomSendQueueUpdate::SentEvent {
-                    transaction_id: id.clone(),
-                    event_id: OwnedEventId::try_from("$a").unwrap(),
+                    transaction_id: OwnedTransactionId::from("b"),
+                    event_id: OwnedEventId::try_from("$b").unwrap(),
                 };
                 sender.send(sent).unwrap();
             }
