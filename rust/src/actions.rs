@@ -39,8 +39,9 @@ pub(crate) fn soon() -> RequestConfig {
 
 impl BridgeClient {
     /// Sends a message at once, past the queue of `send`, and returns its event ID; no pending message tells of it.
-    /// Refuses what `send` does. After a failure the room may have it all the same: trying again with the same
-    /// `transaction_id`, on this device, never sends it twice.
+    /// Refuses what `send` does, and fails when the device is not online: only a sync tells who replaced their identity.
+    /// After a failure the room may have it all the same: trying again with the same `transaction_id`, on this device,
+    /// never sends it twice.
     pub async fn send_now(
         &self,
         room_id: &RoomId,
@@ -51,20 +52,21 @@ impl BridgeClient {
         if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
             return Err(BridgeError::NeverEncrypted);
         }
-        let room = {
-            let gate = self.sending_gate.lock().await;
-            self.writable_room(room_id, *gate).await?
-        };
-        // The keys of the room may have to go to every device in it first.
-        let sent = tokio::time::timeout(
-            Duration::from_secs(60),
-            room.send_raw(event_type, content.clone())
-                .with_transaction_id(<&TransactionId>::from(transaction_id))
-                .with_request_config(soon()),
-        )
-        .await
-        .map_err(sdk)?
-        .map_err(sdk)?;
+        self.knows_identities().await?;
+        let sent = self
+            .send_alone(room_id, async {
+                let room = {
+                    let gate = self.sending_gate.lock().await;
+                    self.writable_room(room_id, gate.may_open(room_id)).await?
+                };
+                // The keys of the room may have to go to every device in it first.
+                room.send_raw(event_type, content.clone())
+                    .with_transaction_id(<&TransactionId>::from(transaction_id))
+                    .with_request_config(soon())
+                    .await
+                    .map_err(sdk)
+            })
+            .await?;
         Ok(sent.response.event_id.to_string())
     }
 

@@ -465,8 +465,9 @@ impl MatrixDevice {
     }
 
     /// Sends a message at once, past the queue of `send`, and returns its event ID; no pending message tells of it.
-    /// `content` is a JSON object. Refuses what `send` does. After a failure the room may have it all the same: trying
-    /// again with the same `transaction_id`, on this device, never sends it twice.
+    /// `content` is a JSON object. Refuses what `send` does, and is `SyncTimeout` when the device is not online: only a sync
+    /// tells who replaced their identity. After a failure the room may have it all the same: trying again with the same
+    /// `transaction_id`, on this device, never sends it twice.
     pub async fn send_now(
         &self,
         room_id: String,

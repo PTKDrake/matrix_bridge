@@ -418,3 +418,35 @@ async fn a_reset_that_breaks_after_the_homeserver_took_the_identity_goes_on() {
     assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
     assert!(an.recovery_key_id(&key).await.unwrap().is_some());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_sent_at_once_before_a_sync_told_who_replaced_their_identity() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    let now = async |body: &str| {
+        an.send_now(&room_id, "m.room.message", &text(body), body)
+            .await
+    };
+    let sent = now("trước").await.unwrap();
+    reads(&binh, &room_id, &sent, "trước").await;
+    an.stop_sync().await;
+    let new = server.device("binh", "BINH2").await;
+    reset(&new, "binh").await.unwrap();
+
+    assert!(matches!(now("bí mật").await, Err(BridgeError::SyncTimeout)));
+    assert_ne!(newest(&binh, &room_id).await.as_deref(), Some("bí mật"));
+    an.start_sync();
+    assert!(matches!(
+        now("bí mật").await,
+        Err(BridgeError::IdentityChanged)
+    ));
+    an.approve_identity("@binh:bridge.test".try_into().unwrap())
+        .await
+        .unwrap();
+    let sent = now("sau").await.unwrap();
+    reads(&new, &room_id, &sent, "sau").await;
+}
