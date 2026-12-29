@@ -241,6 +241,8 @@ impl MatrixDevice {
         Ok(self.client().create_identity().await?)
     }
 
+    /// Verifies this device. It is `IdentityIncomplete` when the key is right but the homeserver has no keys of the
+    /// identity for it: another device must verify this one then.
     pub async fn recover(&self, recovery_key: String) -> Answer<()> {
         Ok(self.client().recover(&recovery_key).await?)
     }
