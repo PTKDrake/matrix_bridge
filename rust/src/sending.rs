@@ -26,8 +26,9 @@ use matrix_sdk::{
 use matrix_sdk_base::store::QueuedRequestKind;
 use serde_json::{Map, Value, json};
 use tokio::{
+    runtime::Handle,
     sync::{
-        Mutex,
+        Mutex, OwnedMutexGuard,
         broadcast::{Receiver, error::RecvError, error::TryRecvError},
         mpsc, watch,
     },
@@ -36,6 +37,7 @@ use tokio::{
 
 use crate::{
     BridgeClient, SyncState,
+    account_data::object,
     actions::soon,
     error::{BridgeError, Result, sdk},
     identities::changed_identities,
@@ -75,6 +77,32 @@ impl SendingGate {
     }
 }
 
+/// Opens the queue of a room again when what is sent past it ends, also when it is dropped or panics.
+struct HeldQueue {
+    /// Taken only by `drop`.
+    alone: Option<OwnedMutexGuard<()>>,
+    room: Room,
+    gate: Arc<Mutex<SendingGate>>,
+    sync_state: watch::Receiver<SyncState>,
+    runtime: Handle,
+}
+
+impl Drop for HeldQueue {
+    fn drop(&mut self) {
+        let (alone, room) = (self.alone.take(), self.room.clone());
+        let (gate, sync_state) = (self.gate.clone(), self.sync_state.clone());
+        self.runtime.spawn(async move {
+            let mut gate = gate.lock().await;
+            gate.held.remove(room.room_id());
+            let is_online = *sync_state.borrow() == SyncState::Online;
+            // When this fails, `keep_sending` looks at the queue again.
+            let _ = update_queue(&room, is_online && gate.may_open(room.room_id())).await;
+            // Only now the next one may hold it.
+            drop(alone);
+        });
+    }
+}
+
 /// A message of this device that the room does not have yet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingMessage {
@@ -111,12 +139,10 @@ impl BridgeClient {
         if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
             return Err(BridgeError::NeverEncrypted);
         }
+        let content: Raw<AnyMessageLikeEventContent> = object(content)?;
         let gate = self.sending_gate.lock().await;
         let may_open = self.is_online() && gate.may_open(room_id);
         let room = self.writable_room(room_id, may_open).await?;
-        let content = Raw::new(content)
-            .map_err(sdk)?
-            .cast_unchecked::<AnyMessageLikeEventContent>();
         let handle = room
             .send_queue()
             .send_raw(content, event_type.to_owned())
@@ -253,7 +279,7 @@ impl BridgeClient {
     /// Waits until a sync told who replaced their identity.
     pub(crate) async fn knows_identities(&self) -> Result<()> {
         let known = async {
-            while !(self.is_online() && self.sending_gate.lock().await.is_open) {
+            while !self.knows_identities_now().await {
                 tokio::time::sleep(POLL).await;
             }
         };
@@ -263,8 +289,7 @@ impl BridgeClient {
 
     /// Runs `send`, which encrypts for a room, with nothing else encrypted for it meanwhile: the SDK panics when two
     /// messages are encrypted at once and the first one uses the room key up, and its queue never sends again then.
-    ///
-    /// Not to be dropped before it ends, as the queue stays closed.
+    /// It fails when the sync stopped before its turn came.
     pub(crate) async fn send_alone<T>(
         &self,
         room_id: &RoomId,
@@ -275,20 +300,22 @@ impl BridgeClient {
             let mut rooms = self.sending_alone.lock().expect("sending lock");
             rooms.entry(room_id.to_owned()).or_default().clone()
         };
-        let _alone = timeout_at(deadline, alone.lock()).await.map_err(sdk)?;
+        let alone = timeout_at(deadline, alone.lock_owned()).await;
+        let _held = HeldQueue {
+            alone: Some(alone.map_err(sdk)?),
+            room: self.room(room_id)?,
+            gate: self.sending_gate.clone(),
+            sync_state: self.sync_state(),
+            runtime: Handle::current(),
+        };
         let sent = timeout_at(deadline, async {
             self.hold_queue(room_id).await?;
+            if !self.knows_identities_now().await {
+                return Err(BridgeError::SyncTimeout);
+            }
             send.await
         });
-        let sent = sent.await.map_err(sdk).flatten();
-        let mut gate = self.sending_gate.lock().await;
-        gate.held.remove(room_id);
-        let may_open = self.is_online() && gate.may_open(room_id);
-        if let Ok(room) = self.room(room_id) {
-            // The message went, whatever becomes of the queue: `keep_sending` looks at it again.
-            let _ = update_queue(&room, may_open).await;
-        }
-        sent
+        sent.await.map_err(sdk).flatten()
     }
 
     /// Closes the queue of a room between two of its messages.
@@ -314,6 +341,10 @@ impl BridgeClient {
             }
             tokio::time::sleep(POLL).await;
         }
+    }
+
+    pub(crate) async fn knows_identities_now(&self) -> bool {
+        self.is_online() && self.sending_gate.lock().await.is_open
     }
 
     /// `keep_sending` takes a moment to note in the gate that the network is gone.
@@ -371,7 +402,6 @@ pub(crate) async fn keep_sending(
         std::future::ready(())
     });
     let _handler = client.event_handler_drop_guard(handler);
-    let mut is_online = false;
     let mut may_open = false;
     let mut retry_at = None;
     loop {
@@ -380,12 +410,10 @@ pub(crate) async fn keep_sending(
                 if changed.is_err() {
                     return;
                 }
-                let was_online = is_online;
-                is_online = *sync_state.borrow_and_update() == SyncState::Online;
-                if is_online == was_online {
-                    continue;
-                }
+                sync_state.mark_unchanged();
+                // Also when it is online again already: who replaced their identity meanwhile is not known yet.
                 may_open = false;
+                update_queues(&client, &gate, may_open).await;
             }
             update = identities.next() => if update.is_none() { return },
             _ = members.recv() => while members.try_recv().is_ok() {},
@@ -403,8 +431,9 @@ pub(crate) async fn keep_sending(
                 retry_at = None;
             }
         }
-        if is_online && !may_open {
-            may_open = ask_identities(&client).await;
+        if *sync_state.borrow() == SyncState::Online && !may_open {
+            // The sync may stop, or the network go, while this waits for the answers.
+            may_open = ask_identities(&client).await && !sync_state.has_changed().unwrap_or(true);
             if !may_open {
                 retry_at.get_or_insert_with(|| Instant::now() + RETRY_DELAY);
             }
@@ -453,9 +482,7 @@ async fn update_queues(client: &Client, gate: &Mutex<SendingGate>, is_open: bool
 async fn update_queue(room: &Room, may_open: bool) -> Result<()> {
     let changed = changed_identities(room).await;
     let is_safe = changed.as_ref().is_ok_and(Vec::is_empty);
-    if !is_safe || may_open {
-        room.send_queue().set_enabled(is_safe);
-    }
+    room.send_queue().set_enabled(may_open && is_safe);
     changed.map(|_| ())
 }
 

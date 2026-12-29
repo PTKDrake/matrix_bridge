@@ -258,11 +258,14 @@ impl MatrixDevice {
         Ok(self.client().recover(&recovery_key).await?)
     }
 
+    /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
+    /// private keys of the identity.
     pub async fn new_recovery_key(&self) -> Answer<String> {
         Ok(self.client().new_recovery_key().await?)
     }
 
-    /// Starts replacing the identity of the account. Nothing changes before `finish_reset`.
+    /// Starts replacing the identity of the account. Nothing changes before `finish_reset`, which has to be called on the
+    /// same device object, unless the homeserver asks for no authentication: then the identity is replaced already.
     pub async fn reset_identity(&self) -> Answer<MatrixIdentityReset> {
         Ok(MatrixIdentityReset {
             reset: self.client().reset_identity().await?,
@@ -277,7 +280,7 @@ impl MatrixDevice {
         Ok(self.client().finish_reset(reset.reset, auth).await?)
     }
 
-    /// Returns the event ID.
+    /// Returns the event ID. It is `SyncTimeout` when the device is not online.
     pub async fn send_text(&self, room_id: String, body: String) -> Answer<String> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         Ok(self.client().send_text(&room_id, &body).await?)
@@ -681,8 +684,9 @@ impl MatrixDevice {
             .await?)
     }
 
-    /// The types of the account data every sync brings, until Dart stops listening; `account_data` has the new
-    /// content by then.
+    /// The types of the account data every sync brings, until Dart stops listening. `account_data` has the new content
+    /// by then, unless it is not what a type of the Matrix specification should have, as after another device turned
+    /// recovery off: ask `fetch_account_data` when that matters.
     pub async fn account_data_changes(&self, sink: StreamSink<String>) {
         let mut changes = self.client().account_data_changes();
         self.runtime.spawn(async move {
@@ -694,8 +698,9 @@ impl MatrixDevice {
         });
     }
 
-    /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none
-    /// after another device replaced it. Asks the homeserver.
+    /// The ID of the key of secret storage that this recovery key is, while it brings the identity of the account back;
+    /// none once another device replaced it, or when the homeserver has no private keys of the identity for it. Asks the
+    /// homeserver. A passphrase is a `MalformedRecoveryKey`.
     pub async fn recovery_key_id(&self, recovery_key: String) -> Answer<Option<String>> {
         Ok(self.client().recovery_key_id(&recovery_key).await?)
     }
