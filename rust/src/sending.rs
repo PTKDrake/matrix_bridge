@@ -11,20 +11,20 @@ use matrix_sdk::{
     Client, ComposerDraft, ComposerDraftType, Room, RoomMemberships, RoomState,
     attachment::AttachmentConfig,
     deserialized_responses::TimelineEvent,
-    room::reply::{EnforceThread, Reply},
+    room::reply::ReplyError,
     ruma::{
-        OwnedEventId, OwnedTransactionId, RoomId,
+        EventId, OwnedEventId, OwnedTransactionId, OwnedUserId, RoomId,
         api::client::typing::create_typing_event::v3 as typing,
         events::{
-            AnyMessageLikeEventContent, MessageLikeEventType,
-            room::{member::SyncRoomMemberEvent, message::AddMentions},
+            AnyMessageLikeEventContent, Mentions, MessageLikeEventType,
+            room::member::SyncRoomMemberEvent,
         },
         serde::Raw,
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate, SendHandle},
 };
 use matrix_sdk_base::store::QueuedRequestKind;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::{
     sync::{
         Mutex,
@@ -36,6 +36,7 @@ use tokio::{
 
 use crate::{
     BridgeClient, SyncState,
+    actions::soon,
     error::{BridgeError, Result, sdk},
     identities::changed_identities,
 };
@@ -98,7 +99,7 @@ impl BridgeClient {
     }
 
     /// Queues a file as `send` does a message. The store keeps it until it is uploaded. With `reply_to` it answers a
-    /// message, whose sender it mentions; that message must be known to the device or, with network, the homeserver.
+    /// message, whose sender it mentions unless that is the user; that message must be known to the device or, with network, the homeserver.
     pub async fn send_file(
         &self,
         room_id: &RoomId,
@@ -107,21 +108,41 @@ impl BridgeClient {
         data: Vec<u8>,
         reply_to: Option<OwnedEventId>,
     ) -> Result<String> {
+        let mut config = AttachmentConfig::new();
+        if let Some(event_id) = reply_to {
+            // The SDK would look for it while the file is queued, which holds everything else that is sent.
+            let sender = self.sender_of(room_id, &event_id).await?;
+            let relation = json!({ "m.in_reply_to": { "event_id": event_id } });
+            config = config
+                .mentions(sender.map(|sender| Mentions::with_user_ids([sender])))
+                .extra_content(Some(Map::from_iter([(
+                    "m.relates_to".to_owned(),
+                    relation,
+                )])));
+        }
         let gate = self.sending_gate.lock().await;
         let may_open = *gate && self.is_online();
         let room = self.writable_room(room_id, may_open).await?;
         let mime_type = mime_type.parse().map_err(sdk)?;
         let queue = room.send_queue();
-        let config = AttachmentConfig::new().reply(reply_to.map(|event_id| Reply {
-            event_id,
-            enforce_thread: EnforceThread::Unthreaded,
-            add_mentions: AddMentions::Yes,
-        }));
         // Boxed, as its type is too deep for the compiler.
         let handle = Box::pin(queue.send_attachment(name, mime_type, data, config))
             .await
             .map_err(sdk)?;
         Ok(handle.transaction_id().to_string())
+    }
+
+    /// Who sent a message that is answered; none for the user, who is not to mention themselves.
+    async fn sender_of(&self, room_id: &RoomId, event_id: &EventId) -> Result<Option<OwnedUserId>> {
+        let room = self.room(room_id)?;
+        let event = room.load_or_fetch_event(event_id, Some(soon())).await;
+        let event = event.map_err(sdk)?;
+        if matches!(event.raw().get_field::<Value>("state_key"), Ok(Some(_))) {
+            return Err(sdk(ReplyError::StateEvent));
+        }
+        let sender = event.sender().ok_or(ReplyError::Deserialization);
+        let sender = sender.map_err(sdk)?;
+        Ok((sender != room.own_user_id()).then_some(sender))
     }
 
     /// Tries a message that failed again. One that is no longer pending is left alone.

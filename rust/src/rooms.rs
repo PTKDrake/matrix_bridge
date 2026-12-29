@@ -34,6 +34,7 @@ use crate::{
     BridgeClient, Message,
     client::shown,
     error::{BridgeError, Result, sdk},
+    timeline::{TakenBack, redactions},
 };
 
 /// One sync brings many changes; they are told together.
@@ -517,12 +518,13 @@ async fn last_message(room: &Room, request: &RoomsRequest) -> Result<Option<Last
     let (Some(sender), Some(sent_at)) = (event.sender(), event.timestamp()) else {
         return Ok(None);
     };
-    let message = if is_redacted(event) {
+    let redactions = redactions(&events);
+    let message = if is_redacted(event) || redactions.contains_key(event_id.as_str()) {
         None
     } else {
         let mut message = shown(event)?;
         if let Message::Content(content) = &mut message
-            && let Some(edited) = last_edit(&events[index + 1..], &sender, event_id)
+            && let Some(edited) = last_edit(&events[index + 1..], &sender, event_id, &redactions)
         {
             content["content"] = edited;
         }
@@ -602,12 +604,18 @@ fn is_redacted(event: &TimelineEvent) -> bool {
 }
 
 /// The content of the last edit of a message, by its sender from a device they signed.
-fn last_edit(later: &[TimelineEvent], sender: &UserId, event_id: &EventId) -> Option<Value> {
+fn last_edit(
+    later: &[TimelineEvent],
+    sender: &UserId,
+    event_id: &EventId,
+    redactions: &HashMap<String, TakenBack>,
+) -> Option<Value> {
     later.iter().rev().find_map(|event| {
         let relation = relation(event)?;
         if relation["rel_type"] != "m.replace"
             || relation["event_id"] != event_id.as_str()
             || event.sender()? != sender
+            || redactions.contains_key(event.event_id()?.as_str())
         {
             return None;
         }

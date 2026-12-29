@@ -47,8 +47,7 @@ impl BridgeClient {
 
     /// Replaces one piece of account data with a JSON object. `account_data` has it after the next sync.
     pub async fn set_account_data(&self, event_type: &str, content: &Value) -> Result<()> {
-        let content = serde_json::from_value::<Map<String, Value>>(content.clone()).map_err(sdk)?;
-        let content = Raw::from_json(to_raw_value(&content).map_err(sdk)?);
+        let content = object(content)?;
         self.sdk()
             .account()
             .set_account_data_raw(GlobalAccountDataEventType::from(event_type), content)
@@ -104,4 +103,10 @@ impl BridgeClient {
             Err(error) => Err(error),
         }
     }
+}
+
+/// The content of an event. Matrix knows only objects, but not every homeserver refuses others.
+pub(crate) fn object<T>(content: &Value) -> Result<Raw<T>> {
+    let content: Map<String, Value> = serde_json::from_value(content.clone()).map_err(sdk)?;
+    Ok(Raw::from_json(to_raw_value(&content).map_err(sdk)?))
 }
