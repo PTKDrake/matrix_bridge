@@ -6142,8 +6142,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   Future<void> markUnread({required String roomId}) => RustLib.instance.api
       .crateApiMatrixDeviceMarkUnread(that: this, roomId: roomId);
 
-  /// The size of the largest file the homeserver takes, in bytes. A larger one is refused only once it is uploaded, and
-  /// holds the messages after it, so check before `send_file`. It needs the network once.
+  /// The size of the largest file the homeserver takes, in bytes. A larger one is not uploaded: it is `Failed` and holds
+  /// the messages after it, so check before. It needs the network once.
   Future<PlatformInt64> maxUploadSize() =>
       RustLib.instance.api.crateApiMatrixDeviceMaxUploadSize(that: this);
 

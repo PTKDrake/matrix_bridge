@@ -93,8 +93,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   Future<void> markUnread({required String roomId});
 
-  /// The size of the largest file the homeserver takes, in bytes. A larger one is refused only once it is uploaded, and
-  /// holds the messages after it, so check before `send_file`. It needs the network once.
+  /// The size of the largest file the homeserver takes, in bytes. A larger one is not uploaded: it is `Failed` and holds
+  /// the messages after it, so check before. It needs the network once.
   Future<PlatformInt64> maxUploadSize();
 
   Future<bool> mayInvite({required String roomId, required String userId});
@@ -601,7 +601,8 @@ class MatrixPendingMessage {
   final String event;
   final MatrixPendingState state;
 
-  /// How much of a file is uploaded, in percent, once that began. The message itself goes after it.
+  /// How much of a file is uploaded, in percent, once that began. The message itself goes after it. When the upload
+  /// starts again after an error of the network, this stays where it was until there is more.
   final int? uploaded;
 
   const MatrixPendingMessage({

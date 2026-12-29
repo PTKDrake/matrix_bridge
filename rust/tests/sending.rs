@@ -741,3 +741,44 @@ async fn a_file_is_what_its_own_key_makes_of_it() {
     let failed = tokio::time::timeout(Duration::from_secs(60), an.upload_encrypted(picture));
     assert!(failed.await.expect("it gives up").is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_upload_limit_is_not_waited_for_without_end() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device("an", "AN1").await;
+    proxy.fail("/media/", Failure::Status("502 Bad Gateway"));
+    let limit = tokio::time::timeout(Duration::from_secs(45), an.max_upload_size());
+    assert!(limit.await.expect("it gives up").is_err());
+    proxy.heal();
+    assert_eq!(an.max_upload_size().await.unwrap(), 24 << 20);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_uploaded_already_says_so_when_the_room_is_opened_again() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let uploaded = |shown: &Shown| shown.pending.first().map(|message| message.uploaded);
+    let shown = timeline(&an, &room_id);
+    proxy.fail("/send/m.room.encrypted/", Failure::Break);
+    let sent = an.send_file(&room_id, file("a.txt", "text/plain", vec![1; 1000]), None);
+    sent.await.unwrap();
+    becomes("it is uploaded", &shown, |shown| {
+        uploaded(shown) == Some(Some(100))
+    })
+    .await;
+    eventually("its message does not go", || async {
+        !proxy.failed.lock().unwrap().is_empty()
+    })
+    .await;
+    let again = timeline(&an, &room_id);
+    becomes("it is pending", &again, |shown| !shown.pending.is_empty()).await;
+    assert_eq!(uploaded(&*again.lock().await), Some(Some(100)));
+    proxy.heal();
+    becomes("it arrives", &again, |shown| {
+        shown.arrived() == ["a.txt"] && shown.pending.is_empty()
+    })
+    .await;
+}

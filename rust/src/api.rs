@@ -353,8 +353,8 @@ impl MatrixDevice {
             .await?)
     }
 
-    /// The size of the largest file the homeserver takes, in bytes. A larger one is refused only once it is uploaded, and
-    /// holds the messages after it, so check before `send_file`. It needs the network once.
+    /// The size of the largest file the homeserver takes, in bytes. A larger one is not uploaded: it is `Failed` and holds
+    /// the messages after it, so check before. It needs the network once.
     pub async fn max_upload_size(&self) -> Answer<i64> {
         Ok(self.client().max_upload_size().await?.cast_signed())
     }
@@ -1031,7 +1031,8 @@ pub struct MatrixPendingMessage {
     /// Its `type` and `content`, as JSON.
     pub event: String,
     pub state: MatrixPendingState,
-    /// How much of a file is uploaded, in percent, once that began. The message itself goes after it.
+    /// How much of a file is uploaded, in percent, once that began. The message itself goes after it. When the upload
+    /// starts again after an error of the network, this stays where it was until there is more.
     pub uploaded: Option<u8>,
 }
 
