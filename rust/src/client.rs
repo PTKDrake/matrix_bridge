@@ -534,6 +534,10 @@ impl BridgeClient {
             .recover(recovery_key)
             .await
             .map_err(recovery_error)?;
+        // The key may be right while the homeserver has nothing, or nothing of this identity, for it to open.
+        if self.trust().await? != DeviceTrust::Verified {
+            return Err(BridgeError::IdentityIncomplete);
+        }
         self.note_identity_finished(true).await
     }
 
@@ -554,7 +558,6 @@ impl BridgeClient {
     pub async fn reset_identity(&self) -> Result<IdentityReset> {
         self.without_sync(async {
             self.trust().await?;
-            // The SDK also has a reset that begins with deleting the backup, before the homeserver agreed.
             let handle = self
                 .client
                 .encryption()
