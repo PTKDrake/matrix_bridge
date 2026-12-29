@@ -6009,8 +6009,9 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
       .api
       .crateApiMatrixDeviceAccountData(that: this, eventType: eventType);
 
-  /// The types of the account data every sync brings, until Dart stops listening; `account_data` has the new
-  /// content by then.
+  /// The types of the account data every sync brings, until Dart stops listening. `account_data` has the new content
+  /// by then, unless it is not what a type of the Matrix specification should have, as after another device turned
+  /// recovery off: ask `fetch_account_data` when that matters.
   Stream<String> accountDataChanges() =>
       RustLib.instance.api.crateApiMatrixDeviceAccountDataChanges(that: this);
 
@@ -6163,6 +6164,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
     eventId: eventId,
   );
 
+  /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
+  /// private keys of the identity.
   Future<String> newRecoveryKey() =>
       RustLib.instance.api.crateApiMatrixDeviceNewRecoveryKey(that: this);
 
@@ -6213,8 +6216,9 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   Future<void> recover({required String recoveryKey}) => RustLib.instance.api
       .crateApiMatrixDeviceRecover(that: this, recoveryKey: recoveryKey);
 
-  /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none
-  /// after another device replaced it. Asks the homeserver.
+  /// The ID of the key of secret storage that this recovery key is, while it brings the identity of the account back;
+  /// none once another device replaced it, or when the homeserver has no private keys of the identity for it. Asks the
+  /// homeserver. A passphrase is a `MalformedRecoveryKey`.
   Future<String?> recoveryKeyId({required String recoveryKey}) => RustLib
       .instance
       .api
@@ -6231,7 +6235,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   Future<MatrixVerification> requestVerification() =>
       RustLib.instance.api.crateApiMatrixDeviceRequestVerification(that: this);
 
-  /// Starts replacing the identity of the account. Nothing changes before `finish_reset`.
+  /// Starts replacing the identity of the account. Nothing changes before `finish_reset`, which has to be called on the
+  /// same device object, unless the homeserver asks for no authentication: then the identity is replaced already.
   Future<MatrixIdentityReset> resetIdentity() =>
       RustLib.instance.api.crateApiMatrixDeviceResetIdentity(that: this);
 
@@ -6324,7 +6329,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
     transactionId: transactionId,
   );
 
-  /// Returns the event ID.
+  /// Returns the event ID. It is `SyncTimeout` when the device is not online.
   Future<String> sendText({required String roomId, required String body}) =>
       RustLib.instance.api.crateApiMatrixDeviceSendText(
         that: this,

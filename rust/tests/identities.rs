@@ -451,3 +451,162 @@ async fn nothing_is_sent_at_once_before_a_sync_told_who_replaced_their_identity(
     let sent = now("sau").await.unwrap();
     reads(&new, &room_id, &sent, "sau").await;
 }
+
+/// The app may have two accounts, or have switched to another one while the user authenticated.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_of_another_client_changes_nothing() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    let key = binh.create_identity().await.unwrap();
+    let begun = an.reset_identity().await.unwrap();
+    let session = begun.auth_session().unwrap().unwrap();
+    let auth = json!({ "type": JWT_LOGIN, "session": session, "token": token("an") });
+    assert!(matches!(
+        binh.finish_reset(begun, auth).await,
+        Err(BridgeError::OtherSession)
+    ));
+    for client in [&an, &binh] {
+        assert_eq!(client.trust().await.unwrap(), DeviceTrust::Verified);
+    }
+    assert!(binh.recovery_key_id(&key).await.unwrap().is_some());
+}
+
+/// The identity is replaced by `reset_identity` then, before the app calls `finish_reset`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_without_authentication_goes_on_after_the_app_was_closed() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let session = server.session("an", "AN1").await;
+    let an = server.open("AN1", "store key").await.unwrap();
+    an.restore(session.clone()).await.unwrap();
+    an.start_sync();
+    let old_key = an.create_identity().await.unwrap();
+    proxy.fail("/keys/device_signing/upload", Failure::Authorize("an"));
+    let begun = an.reset_identity().await.unwrap();
+    assert_eq!(begun.auth_session().unwrap(), None);
+    proxy.heal();
+    drop(begun);
+    an.stop_sync().await;
+    drop(an);
+
+    let an = server.open("AN1", "store key").await.unwrap();
+    an.restore(session).await.unwrap();
+    an.start_sync();
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::NoIdentity);
+    let key = an.create_identity().await.unwrap();
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
+    assert!(an.recovery_key_id(&old_key).await.unwrap().is_none());
+
+    // And without closing it.
+    proxy.fail("/keys/device_signing/upload", Failure::Authorize("an"));
+    let begun = an.reset_identity().await.unwrap();
+    let key = an.finish_reset(begun, Value::Null).await.unwrap();
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
+}
+
+/// The app was closed while the homeserver was asked, which wanted the user to authenticate.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_that_never_reached_the_homeserver_is_none() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let session = server.session("an", "AN1").await;
+    let an = server.open("AN1", "store key").await.unwrap();
+    an.restore(session.clone()).await.unwrap();
+    an.start_sync();
+    let key = an.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    proxy.fail("/keys/device_signing/upload", Failure::Silence);
+    let begun = tokio::time::timeout(std::time::Duration::from_secs(5), an.reset_identity());
+    assert!(begun.await.is_err());
+    assert!(!proxy.failed.lock().unwrap().is_empty());
+    proxy.heal();
+    an.stop_sync().await;
+    drop(an);
+
+    let an = server.open("AN1", "store key").await.unwrap();
+    an.restore(session).await.unwrap();
+    an.start_sync();
+    // By the store alone, then by what the homeserver says.
+    send(&an, &room_id, "vẫn gửi được").await.unwrap();
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_goes_once_the_sync_was_stopped() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    send(&an, &room_id, "trước").await.unwrap();
+    eventually("a message goes", || async {
+        newest(&binh, &room_id).await.as_deref() == Some("trước")
+    })
+    .await;
+    let states = pending(&an, &room_id);
+    let refused = send(&an, &room_id, &"a".repeat(70_000)).await.unwrap();
+    becomes(&states, &[PendingState::Failed]).await;
+    send(&an, &room_id, "đang chờ").await.unwrap();
+    becomes(&states, &[PendingState::Failed, PendingState::Waiting]).await;
+
+    an.stop_sync().await;
+    let new = server.device("binh", "BINH2").await;
+    reset(&new, "binh").await.unwrap();
+    assert!(an.cancel(&room_id, &refused).await.unwrap());
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(*states.lock().unwrap(), [PendingState::Waiting]);
+    assert!(matches!(
+        an.send_text(&room_id, "x").await,
+        Err(BridgeError::SyncTimeout)
+    ));
+    assert_eq!(*states.lock().unwrap(), [PendingState::Waiting]);
+    assert_eq!(newest(&binh, &room_id).await.as_deref(), Some("trước"));
+
+    let told = follow(&an, &room_id).await;
+    an.start_sync();
+    tells(&told, &["@binh:bridge.test"]).await;
+    assert!(matches!(
+        an.send_text(&room_id, "x").await,
+        Err(BridgeError::IdentityChanged)
+    ));
+    assert_eq!(*states.lock().unwrap(), [PendingState::Waiting]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_for_its_turn_does_not_go_once_the_sync_was_stopped() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    proxy.fail("/send/m.room.encrypted", Failure::Silence);
+    let now = async |body: &str| {
+        an.send_now(&room_id, "m.room.message", &text(body), body)
+            .await
+    };
+    let stop = async {
+        eventually("the first one is on its way", || async {
+            !proxy.failed.lock().unwrap().is_empty()
+        })
+        .await;
+        an.stop_sync().await;
+        let new = server.device_beside(&proxy, "binh", "BINH2").await;
+        reset(&new, "binh").await.unwrap();
+        proxy.heal();
+    };
+    let (_, second, third, ()) =
+        tokio::join!(now("một"), now("hai"), an.send_text(&room_id, "ba"), stop);
+    for late in [second, third] {
+        assert!(matches!(late, Err(BridgeError::SyncTimeout)), "{late:?}");
+    }
+}
