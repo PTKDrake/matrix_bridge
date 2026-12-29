@@ -16,8 +16,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// For a type of the Matrix specification with content it should not have, it is what was before.
   Future<String?> accountData({required String eventType});
 
-  /// The types of the account data every sync brings, until Dart stops listening; `account_data` has the new
-  /// content by then.
+  /// The types of the account data every sync brings, until Dart stops listening. `account_data` has the new content
+  /// by then, unless it is not what a type of the Matrix specification should have, as after another device turned
+  /// recovery off: ask `fetch_account_data` when that matters.
   Stream<String> accountDataChanges();
 
   /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
@@ -81,6 +82,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String eventId,
   });
 
+  /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
+  /// private keys of the identity.
   Future<String> newRecoveryKey();
 
   /// A message a push announced, waiting a few seconds for its key if this device has none yet.
@@ -116,8 +119,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// identity for it: another device must verify this one then.
   Future<void> recover({required String recoveryKey});
 
-  /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none
-  /// after another device replaced it. Asks the homeserver.
+  /// The ID of the key of secret storage that this recovery key is, while it brings the identity of the account back;
+  /// none once another device replaced it, or when the homeserver has no private keys of the identity for it. Asks the
+  /// homeserver. A passphrase is a `MalformedRecoveryKey`.
   Future<String?> recoveryKeyId({required String recoveryKey});
 
   Future<MatrixVerification> requestVerification();

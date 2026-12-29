@@ -651,6 +651,13 @@ async fn a_device_without_the_private_keys_verifies_nobody_until_it_has_them() {
     })
     .await;
 
+    // A new recovery key would replace one that works with one that opens nothing.
+    assert!(matches!(
+        new.new_recovery_key().await,
+        Err(BridgeError::IdentityIncomplete)
+    ));
+    assert!(new.recovery_key_id(&key).await.unwrap().is_some());
+
     let third = server.device("an", "AN3").await;
     knows(&new, "AN3").await;
     let (_, mut incoming) = new.incoming_verifications();
@@ -700,6 +707,13 @@ async fn a_recovery_key_is_known_as_the_current_one_until_it_is_replaced() {
         server.device("an", "AN1").await,
         server.device("binh", "BINH1").await,
     );
+    // Also before there is an identity.
+    for not_a_key in ["", "no recovery key"] {
+        assert!(matches!(
+            an.recovery_key_id(not_a_key).await,
+            Err(BridgeError::MalformedRecoveryKey)
+        ));
+    }
     let old = an.create_identity().await.unwrap();
     let of_binh = binh.create_identity().await.unwrap();
     let id = an.recovery_key_id(&old).await.unwrap().unwrap();
@@ -720,6 +734,59 @@ async fn a_recovery_key_is_known_as_the_current_one_until_it_is_replaced() {
     assert_eq!(an.recovery_key_id(&old).await.unwrap(), None);
     let new_id = an.recovery_key_id(&new).await.unwrap().unwrap();
     assert_ne!(new_id, id);
+}
+
+/// The app notes by the ID that the user kept a key that works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_is_current_only_while_it_brings_the_identity_back() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    let key = an.create_identity().await.unwrap();
+    let id = an.recovery_key_id(&key).await.unwrap();
+    assert!(id.is_some());
+    for name in ["master", "self_signing", "user_signing"] {
+        let secret = format!("m.cross_signing.{name}");
+        let whole = an.fetch_account_data(&secret).await.unwrap().unwrap();
+        let of_key = &whole["encrypted"][id.as_deref().unwrap()];
+        let mut changed = of_key.clone();
+        changed["ciphertext"] = json!("AAAA");
+        for broken in [
+            json!({ "encrypted": {} }),
+            json!({ "encrypted": { "another": of_key } }),
+            json!({ "encrypted": { id.as_deref().unwrap(): changed } }),
+            json!({ "encrypted": { id.as_deref().unwrap(): "text" } }),
+            json!({}),
+        ] {
+            an.set_account_data(&secret, &broken).await.unwrap();
+            assert_eq!(an.recovery_key_id(&key).await.unwrap(), None, "{broken}");
+        }
+        an.set_account_data(&secret, &whole).await.unwrap();
+        assert_eq!(an.recovery_key_id(&key).await.unwrap(), id);
+    }
+
+    // The keys of an identity that is no longer the one of the account.
+    let mut old = Vec::new();
+    for name in ["master", "self_signing", "user_signing"] {
+        let secret = format!("m.cross_signing.{name}");
+        let content = an.fetch_account_data(&secret).await.unwrap().unwrap();
+        old.push((secret, content));
+    }
+    let default = "m.secret_storage.default_key";
+    let reset = an.reset_identity().await.unwrap();
+    let session = reset.auth_session().unwrap().unwrap();
+    an.finish_reset(
+        reset,
+        json!({ "type": JWT_LOGIN, "session": session, "token": token("an") }),
+    )
+    .await
+    .unwrap();
+    for (secret, content) in &old {
+        an.set_account_data(secret, content).await.unwrap();
+    }
+    an.set_account_data(default, &json!({ "key": id }))
+        .await
+        .unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap(), None);
 }
 
 /// Account data cannot be deleted, so clients leave an empty object, which is not what the type should have.
@@ -765,6 +832,28 @@ async fn a_recovery_key_is_not_current_once_the_secret_storage_is_emptied() {
     for content in [json!([]), json!("text"), json!(null)] {
         let refused = an.set_account_data("org.example.note", &content).await;
         assert!(refused.is_err());
+    }
+}
+
+/// Other clients let the user choose a passphrase beside the recovery key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passphrase_is_no_recovery_key() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let store = an.sdk().encryption().secret_storage();
+    let store = store
+        .create_secret_store()
+        .with_passphrase("mật khẩu của tôi")
+        .await
+        .unwrap();
+    let key = store.secret_storage_key();
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
+    for not_a_key in ["mật khẩu của tôi", "another passphrase"] {
+        assert!(matches!(
+            an.recovery_key_id(not_a_key).await,
+            Err(BridgeError::MalformedRecoveryKey)
+        ));
     }
 }
 
