@@ -6,13 +6,13 @@ use std::{
     sync::{Arc, LazyLock, Weak},
 };
 
-use flutter_rust_bridge::frb;
+use flutter_rust_bridge::{for_generated::anyhow, frb};
 use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use tokio::runtime::Handle;
 
 use crate::{
-    BridgeClient, BridgeError, ClientConfig, IdentityReset, IncomingVerification, Message,
-    PendingMessage, PendingState, QrFlow, RoomSummary, RoomsRequest, RoomsUpdate, Session,
+    AccountDevice, BridgeClient, BridgeError, ClientConfig, IdentityReset, IncomingVerification,
+    Message, PendingMessage, PendingState, QrFlow, RoomSummary, RoomsRequest, RoomsUpdate, Session,
     SyncState, TimelineItem, TimelineUpdate, VerificationFlow, frb_generated::StreamSink,
 };
 
@@ -45,6 +45,11 @@ pub enum MatrixErrorKind {
     OtherSession,
     UnsupportedVerification,
     VerificationCancelled,
+    /// The other device did not answer in time.
+    VerificationTimedOut,
+    /// Another device of the account took the verification.
+    VerificationTaken,
+    /// No verification code, or one of another verification or account.
     InvalidQrCode,
     /// What the user typed is no recovery key: a character is missing, wrong or too many.
     MalformedRecoveryKey,
@@ -80,6 +85,8 @@ impl From<BridgeError> for MatrixException {
             BridgeError::InvalidRoomKeys => MatrixErrorKind::InvalidRoomKeys,
             BridgeError::UnsupportedVerification => MatrixErrorKind::UnsupportedVerification,
             BridgeError::VerificationCancelled(_) => MatrixErrorKind::VerificationCancelled,
+            BridgeError::VerificationTimedOut => MatrixErrorKind::VerificationTimedOut,
+            BridgeError::VerificationTaken => MatrixErrorKind::VerificationTaken,
             BridgeError::InvalidQrCode => MatrixErrorKind::InvalidQrCode,
             BridgeError::MalformedRecoveryKey => MatrixErrorKind::MalformedRecoveryKey,
             BridgeError::WrongRecoveryKey => MatrixErrorKind::WrongRecoveryKey,
@@ -514,16 +521,76 @@ impl MatrixDevice {
         })
     }
 
-    /// Requests from other devices of the account, until Dart stops listening.
+    /// Requests from other devices of the account: the last one when nobody answered it yet, and those to come, until
+    /// Dart stops listening.
     pub async fn incoming_verifications(&self, sink: StreamSink<MatrixVerificationRequest>) {
-        let mut incoming = self.client().incoming_verifications();
+        let (open, mut incoming) = self.client().incoming_verifications();
         self.runtime.spawn(async move {
-            while let Ok(request) = incoming.recv().await {
-                if sink.add(MatrixVerificationRequest { request }).is_err() {
+            if let Some(request) = open {
+                let _ = sink.add(MatrixVerificationRequest { request });
+            }
+            loop {
+                match incoming.recv().await {
+                    Ok(request) => {
+                        if sink.add(MatrixVerificationRequest { request }).is_err() {
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+    }
+
+    /// The devices of the account, as the homeserver lists them now.
+    pub async fn devices(&self) -> Answer<Vec<MatrixAccountDevice>> {
+        let devices = self.client().devices().await?;
+        Ok(devices.into_iter().map(Into::into).collect())
+    }
+
+    /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
+    /// listening. One that logged out is not told. Before `restore` the stream has only an error.
+    pub async fn device_changes(&self, sink: StreamSink<Vec<String>>) {
+        let mut changes = match self.client().device_changes().await {
+            Ok(changes) => changes,
+            // An error returned here would not reach who listens. The sink knows no other type of error.
+            Err(error) => {
+                let _ = sink.add_error(anyhow::Error::from(error));
+                return;
+            }
+        };
+        self.runtime.spawn(async move {
+            while let Some(changed) = changes.recv().await {
+                if sink.add(changed).is_err() {
                     return;
                 }
             }
         });
+    }
+}
+
+/// A device of the account.
+#[derive(Debug, Clone)]
+pub struct MatrixAccountDevice {
+    pub device_id: String,
+    pub display_name: Option<String>,
+    pub is_current: bool,
+    /// Whether the identity of the account signed it.
+    pub is_verified: bool,
+    /// Milliseconds since 1970.
+    pub last_seen_at: Option<i64>,
+}
+
+impl From<AccountDevice> for MatrixAccountDevice {
+    fn from(device: AccountDevice) -> Self {
+        Self {
+            device_id: device.device_id,
+            display_name: device.display_name,
+            is_current: device.is_current,
+            is_verified: device.is_verified,
+            last_seen_at: device.last_seen_at.map(u64::cast_signed),
+        }
     }
 }
 
@@ -848,6 +915,18 @@ impl MatrixVerificationRequest {
         self.request.device_id.clone()
     }
 
+    /// What the other device can do, such as `m.qr_code.scan.v1`.
+    #[frb(sync, getter)]
+    pub fn methods(&self) -> Vec<String> {
+        self.request.methods.clone()
+    }
+
+    /// Completes when the verification is done, and throws when it was cancelled, or another device took it.
+    pub async fn ended(&self) -> Answer<()> {
+        Ok(self.request.ended().await?)
+    }
+
+    /// Throws `identityIncomplete` while this device still waits for a key it needs to sign the other one.
     pub async fn accept(&self) -> Answer<MatrixVerification> {
         Ok(MatrixVerification {
             flow: self.request.accept().await?,
@@ -870,11 +949,24 @@ impl MatrixVerification {
         Ok(self.flow.ready().await?)
     }
 
+    /// The device that takes part, once `ready` completed.
+    #[frb(sync)]
+    pub fn device_id(&self) -> Option<String> {
+        self.flow.device_id()
+    }
+
+    /// Completes when the verification is done, and throws when either device cancelled it.
+    pub async fn ended(&self) -> Answer<()> {
+        Ok(self.flow.ended().await?)
+    }
+
+    /// The code this device shows, one for the whole verification. For a new code, ask for a new verification.
     pub async fn show_qr(&self) -> Answer<MatrixQr> {
         let (bytes, flow) = self.flow.show_qr().await?;
         Ok(MatrixQr { bytes, flow })
     }
 
+    /// Takes the code the other device shows. `invalidQrCode` changes nothing: another code can be scanned.
     pub async fn scan_qr(&self, bytes: Vec<u8>) -> Answer<MatrixQr> {
         let flow = self.flow.scan_qr(&bytes).await?;
         Ok(MatrixQr { bytes, flow })

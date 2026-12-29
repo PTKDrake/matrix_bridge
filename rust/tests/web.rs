@@ -166,7 +166,7 @@ async fn the_app_scans_the_code_of_a_new_web() {
     reads(&app, &room, &history, "lịch sử").await;
 
     let web = Web::start(&server, "an", "WEB1").await;
-    let mut incoming = app.incoming_verifications();
+    let (_, mut incoming) = app.incoming_verifications();
     let accept = async {
         let request = incoming.recv().await.unwrap();
         assert_eq!(request.device_id, "WEB1");
@@ -215,6 +215,15 @@ async fn a_new_app_scans_the_code_of_a_verified_web() {
     web.call("confirmScan", json!({})).await;
     scanned.done().await.unwrap();
     verified(&app).await;
+    eventually(
+        "the app has the private keys, to verify another device",
+        || async {
+            let encryption = app.sdk().encryption();
+            let status = encryption.cross_signing_status().await.unwrap();
+            status.is_complete() && encryption.backups().are_enabled().await
+        },
+    )
+    .await;
 
     let room = encrypted_room(&app, &binh).await;
     let sent = web.send(room.as_str(), "từ web").await;

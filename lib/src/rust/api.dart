@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -20,6 +20,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Returns the recovery key.
   Future<String> createIdentity();
+
+  /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
+  /// listening. One that logged out is not told. Before `restore` the stream has only an error.
+  Stream<List<String>> deviceChanges();
+
+  /// The devices of the account, as the homeserver lists them now.
+  Future<List<MatrixAccountDevice>> devices();
 
   /// What the user was writing in a room, from the encrypted store; empty when that is nothing.
   Future<String> draft({required String roomId});
@@ -33,7 +40,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// `keys` is a JSON list in the format of a key export, all of the room. Returns how many were new.
   Future<int> importRoomKeys({required String roomId, required String keys});
 
-  /// Requests from other devices of the account, until Dart stops listening.
+  /// Requests from other devices of the account: the last one when nobody answered it yet, and those to come, until
+  /// Dart stops listening.
   Stream<MatrixVerificationRequest> incomingVerifications();
 
   /// Joins a room the user was invited to, with the history shared with the invitation.
@@ -185,21 +193,76 @@ abstract class MatrixQr implements RustOpaqueInterface {
 abstract class MatrixVerification implements RustOpaqueInterface {
   Future<void> cancel();
 
+  /// The device that takes part, once `ready` completed.
+  String? deviceId();
+
+  /// Completes when the verification is done, and throws when either device cancelled it.
+  Future<void> ended();
+
   /// Waits for the other device, and returns the methods it offers.
   Future<List<String>> ready();
 
+  /// Takes the code the other device shows. `invalidQrCode` changes nothing: another code can be scanned.
   Future<MatrixQr> scanQr({required List<int> bytes});
 
+  /// The code this device shows, one for the whole verification. For a new code, ask for a new verification.
   Future<MatrixQr> showQr();
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixVerificationRequest>>
 abstract class MatrixVerificationRequest implements RustOpaqueInterface {
+  /// Throws `identityIncomplete` while this device still waits for a key it needs to sign the other one.
   Future<MatrixVerification> accept();
 
   Future<void> decline();
 
   String get deviceId;
+
+  /// Completes when the verification is done, and throws when it was cancelled, or another device took it.
+  Future<void> ended();
+
+  /// What the other device can do, such as `m.qr_code.scan.v1`.
+  List<String> get methods;
+}
+
+/// A device of the account.
+class MatrixAccountDevice {
+  final String deviceId;
+  final String? displayName;
+  final bool isCurrent;
+
+  /// Whether the identity of the account signed it.
+  final bool isVerified;
+
+  /// Milliseconds since 1970.
+  final PlatformInt64? lastSeenAt;
+
+  const MatrixAccountDevice({
+    required this.deviceId,
+    this.displayName,
+    required this.isCurrent,
+    required this.isVerified,
+    this.lastSeenAt,
+  });
+
+  @override
+  int get hashCode =>
+      deviceId.hashCode ^
+      displayName.hashCode ^
+      isCurrent.hashCode ^
+      isVerified.hashCode ^
+      lastSeenAt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixAccountDevice &&
+          runtimeType == other.runtimeType &&
+          deviceId == other.deviceId &&
+          displayName == other.displayName &&
+          isCurrent == other.isCurrent &&
+          isVerified == other.isVerified &&
+          lastSeenAt == other.lastSeenAt;
 }
 
 enum MatrixErrorKind {
@@ -227,6 +290,14 @@ enum MatrixErrorKind {
   otherSession,
   unsupportedVerification,
   verificationCancelled,
+
+  /// The other device did not answer in time.
+  verificationTimedOut,
+
+  /// Another device of the account took the verification.
+  verificationTaken,
+
+  /// No verification code, or one of another verification or account.
   invalidQrCode,
 
   /// What the user typed is no recovery key: a character is missing, wrong or too many.
