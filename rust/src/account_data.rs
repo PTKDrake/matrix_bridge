@@ -1,4 +1,4 @@
-use futures_util::{StreamExt, stream::BoxStream};
+use futures_util::stream;
 use matrix_sdk::ruma::{
     events::{
         AnyGlobalAccountDataEvent, EventContentFromType, GlobalAccountDataEventType,
@@ -10,6 +10,7 @@ use matrix_sdk::ruma::{
 };
 use matrix_sdk_base::crypto::secret_storage::SecretStorageKey;
 use serde_json::{Value, value::to_raw_value};
+use tokio::sync::mpsc;
 
 use crate::{
     client::{BridgeClient, decode_error},
@@ -55,9 +56,9 @@ impl BridgeClient {
     }
 
     /// The types of the account data every sync brings from now on; `account_data` has the new content by then.
-    pub fn account_data_changes(&self) -> BoxStream<'static, String> {
+    pub fn account_data_changes(&self) -> mpsc::UnboundedReceiver<String> {
         let client = self.sdk();
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::unbounded_channel();
         let handler = client.add_event_handler(move |event: AnyGlobalAccountDataEvent| {
             // The one who listened may be gone.
             let _ = sender.send(event.event_type().to_string());
@@ -65,11 +66,13 @@ impl BridgeClient {
         });
         let guard = client.event_handler_drop_guard(handler);
         // The handler goes with the stream.
-        futures_util::stream::unfold((receiver, guard), |(mut receiver, guard)| async move {
-            let event_type = receiver.recv().await?;
-            Some((event_type, (receiver, guard)))
-        })
-        .boxed()
+        self.watch(stream::unfold(
+            (receiver, guard),
+            |(mut receiver, guard)| async move {
+                let event_type = receiver.recv().await?;
+                Some((event_type, (receiver, guard)))
+            },
+        ))
     }
 
     /// The ID of the key of secret storage that this recovery key is, when it is the one the account uses now; none

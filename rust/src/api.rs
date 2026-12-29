@@ -6,8 +6,7 @@ use std::{
     sync::{Arc, LazyLock, Weak},
 };
 
-use flutter_rust_bridge::frb;
-use futures_util::StreamExt;
+use flutter_rust_bridge::{for_generated::anyhow, frb};
 use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use tokio::runtime::Handle;
 
@@ -570,7 +569,7 @@ impl MatrixDevice {
     pub async fn account_data_changes(&self, sink: StreamSink<String>) {
         let mut changes = self.client().account_data_changes();
         self.runtime.spawn(async move {
-            while let Some(event_type) = changes.next().await {
+            while let Some(event_type) = changes.recv().await {
                 if sink.add(event_type).is_err() {
                     return;
                 }
@@ -591,17 +590,23 @@ impl MatrixDevice {
     }
 
     /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
-    /// listening. One that logged out is not told.
-    pub async fn device_changes(&self, sink: StreamSink<Vec<String>>) -> Answer<()> {
-        let mut changes = self.client().device_changes().await?;
+    /// listening. One that logged out is not told. Before `restore` the stream has only an error.
+    pub async fn device_changes(&self, sink: StreamSink<Vec<String>>) {
+        let mut changes = match self.client().device_changes().await {
+            Ok(changes) => changes,
+            // An error returned here would not reach who listens. The sink knows no other type of error.
+            Err(error) => {
+                let _ = sink.add_error(anyhow::Error::from(error));
+                return;
+            }
+        };
         self.runtime.spawn(async move {
-            while let Some(changed) = changes.next().await {
+            while let Some(changed) = changes.recv().await {
                 if sink.add(changed).is_err() {
                     return;
                 }
             }
         });
-        Ok(())
     }
 }
 
