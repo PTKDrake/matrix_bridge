@@ -22,7 +22,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   Future<String> createIdentity();
 
   /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
-  /// listening. One that logged out is not told.
+  /// listening. One that logged out is not told. Before `restore` the stream has only an error.
   Stream<List<String>> deviceChanges();
 
   /// The devices of the account, as the homeserver lists them now.

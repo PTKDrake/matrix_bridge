@@ -253,7 +253,7 @@ fn wire__crate__api__MatrixDevice_device_changes_impl(
                 );
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::api::MatrixException>(
+                transform_result_sse::<_, ()>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -272,9 +272,10 @@ fn wire__crate__api__MatrixDevice_device_changes_impl(
                             }
                         }
                         let api_that_guard = api_that_guard.unwrap();
-                        let output_ok =
+                        let output_ok = Ok::<_, ()>({
                             crate::api::MatrixDevice::device_changes(&*api_that_guard, api_sink)
-                                .await?;
+                                .await;
+                        })?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

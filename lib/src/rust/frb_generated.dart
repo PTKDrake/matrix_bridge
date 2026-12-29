@@ -519,7 +519,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           },
           codec: SseCodec(
             decodeSuccessData: sse_decode_unit,
-            decodeErrorData: sse_decode_matrix_exception,
+            decodeErrorData: null,
           ),
           constMeta: kCrateApiMatrixDeviceDeviceChangesConstMeta,
           argValues: [that, sink],
@@ -4939,7 +4939,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
       RustLib.instance.api.crateApiMatrixDeviceCreateIdentity(that: this);
 
   /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
-  /// listening. One that logged out is not told.
+  /// listening. One that logged out is not told. Before `restore` the stream has only an error.
   Stream<List<String>> deviceChanges() =>
       RustLib.instance.api.crateApiMatrixDeviceDeviceChanges(that: this);
 
