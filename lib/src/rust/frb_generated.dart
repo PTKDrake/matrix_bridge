@@ -5299,7 +5299,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   );
 
   /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
-  /// private keys of the identity.
+  /// private keys of the identity or of the key backup.
   Future<String> newRecoveryKey() =>
       RustLib.instance.api.crateApiMatrixDeviceNewRecoveryKey(that: this);
 

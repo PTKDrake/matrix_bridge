@@ -248,7 +248,7 @@ impl MatrixDevice {
     }
 
     /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
-    /// private keys of the identity.
+    /// private keys of the identity or of the key backup.
     pub async fn new_recovery_key(&self) -> Answer<String> {
         Ok(self.client().new_recovery_key().await?)
     }
