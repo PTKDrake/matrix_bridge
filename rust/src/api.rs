@@ -256,7 +256,8 @@ impl MatrixDevice {
         Ok(self.client().new_recovery_key().await?)
     }
 
-    /// Starts replacing the identity of the account. Nothing changes before `finish_reset`.
+    /// Starts replacing the identity of the account. Nothing changes before `finish_reset`, which has to be called on the
+    /// same device object, unless the homeserver asks for no authentication: then the identity is replaced already.
     pub async fn reset_identity(&self) -> Answer<MatrixIdentityReset> {
         Ok(MatrixIdentityReset {
             reset: self.client().reset_identity().await?,
@@ -271,7 +272,7 @@ impl MatrixDevice {
         Ok(self.client().finish_reset(reset.reset, auth).await?)
     }
 
-    /// Returns the event ID.
+    /// Returns the event ID. It is `SyncTimeout` when the device is not online.
     pub async fn send_text(&self, room_id: String, body: String) -> Answer<String> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         Ok(self.client().send_text(&room_id, &body).await?)

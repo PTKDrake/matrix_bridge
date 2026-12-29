@@ -42,6 +42,9 @@ use crate::{
 const RETRY_DELAY: Duration = Duration::from_secs(3);
 /// How long the homeserver has to tell who replaced their identity, before it is asked again.
 const ASKING_TIME: Duration = Duration::from_secs(30);
+/// How long what goes at once waits for a sync.
+const ONLINE_TIME: Duration = Duration::from_secs(15);
+const POLL: Duration = Duration::from_millis(50);
 /// How long the homeserver shows a user as typing.
 const TYPING_TIME: Duration = Duration::from_secs(30);
 
@@ -191,6 +194,21 @@ impl BridgeClient {
         Ok(())
     }
 
+    /// Waits until a sync told who replaced their identity.
+    pub(crate) async fn knows_identities(&self) -> Result<()> {
+        let known = async {
+            while !self.knows_identities_now().await {
+                tokio::time::sleep(POLL).await;
+            }
+        };
+        let known = tokio::time::timeout(ONLINE_TIME, known).await;
+        known.map_err(|_| BridgeError::SyncTimeout)
+    }
+
+    pub(crate) async fn knows_identities_now(&self) -> bool {
+        self.is_online() && *self.sending_gate.lock().await
+    }
+
     /// `keep_sending` takes a moment to note in the gate that the network is gone.
     fn is_online(&self) -> bool {
         *self.sync_state().borrow() == SyncState::Online
@@ -246,7 +264,6 @@ pub(crate) async fn keep_sending(
         std::future::ready(())
     });
     let _handler = client.event_handler_drop_guard(handler);
-    let mut is_online = false;
     let mut may_open = false;
     let mut retry_at = None;
     loop {
@@ -255,12 +272,10 @@ pub(crate) async fn keep_sending(
                 if changed.is_err() {
                     return;
                 }
-                let was_online = is_online;
-                is_online = *sync_state.borrow_and_update() == SyncState::Online;
-                if is_online == was_online {
-                    continue;
-                }
+                sync_state.mark_unchanged();
+                // Also when it is online again already: who replaced their identity meanwhile is not known yet.
                 may_open = false;
+                update_queues(&client, &gate, may_open).await;
             }
             update = identities.next() => if update.is_none() { return },
             _ = members.recv() => while members.try_recv().is_ok() {},
@@ -278,8 +293,9 @@ pub(crate) async fn keep_sending(
                 retry_at = None;
             }
         }
-        if is_online && !may_open {
-            may_open = ask_identities(&client).await;
+        if *sync_state.borrow() == SyncState::Online && !may_open {
+            // The sync may stop, or the network go, while this waits for the answers.
+            may_open = ask_identities(&client).await && !sync_state.has_changed().unwrap_or(true);
             if !may_open {
                 retry_at.get_or_insert_with(|| Instant::now() + RETRY_DELAY);
             }
@@ -328,9 +344,7 @@ async fn update_queues(client: &Client, gate: &Mutex<bool>, may_open: bool) {
 async fn update_queue(room: &Room, may_open: bool) -> Result<()> {
     let changed = changed_identities(room).await;
     let is_safe = changed.as_ref().is_ok_and(Vec::is_empty);
-    if !is_safe || may_open {
-        room.send_queue().set_enabled(is_safe);
-    }
+    room.send_queue().set_enabled(may_open && is_safe);
     changed.map(|_| ())
 }
 

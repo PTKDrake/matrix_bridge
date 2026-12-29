@@ -135,7 +135,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   Future<MatrixVerification> requestVerification();
 
-  /// Starts replacing the identity of the account. Nothing changes before `finish_reset`.
+  /// Starts replacing the identity of the account. Nothing changes before `finish_reset`, which has to be called on the
+  /// same device object, unless the homeserver asks for no authentication: then the identity is replaced already.
   Future<MatrixIdentityReset> resetIdentity();
 
   Future<void> restore({
@@ -176,7 +177,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required List<int> data,
   });
 
-  /// Returns the event ID.
+  /// Returns the event ID. It is `SyncTimeout` when the device is not online.
   Future<String> sendText({required String roomId, required String body});
 
   /// Replaces one piece of account data with a JSON object. `account_data` has it after the next sync.
