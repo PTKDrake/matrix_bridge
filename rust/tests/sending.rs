@@ -8,7 +8,7 @@ use matrix_bridge::{
     matrix_sdk::ruma::{RoomId, api::client::room::create_room::v3::Request as CreateRoom},
 };
 use serde_json::{Value, json};
-use support::{Homeserver, encrypted_room, eventually, reads};
+use support::{Failure, Homeserver, Proxy, encrypted_room, eventually, reads};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -536,4 +536,68 @@ async fn a_file_inside_a_message_is_read_with_its_key_only() {
     assert_eq!(binh.download_encrypted(file).await.unwrap(), picture);
     let failed = tokio::time::timeout(Duration::from_secs(90), an.upload_encrypted(picture));
     assert!(failed.await.unwrap().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_looks_for_what_it_answers_holds_nothing_else() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&binh, &room_id);
+    proxy.fail("/event/", Failure::Status("502 Bad Gateway"));
+    let unknown = matrix_bridge::matrix_sdk::ruma::EventId::parse("$unknown").unwrap();
+    let file = an.send_file(&room_id, "a.txt", "text/plain", vec![1], Some(unknown));
+    let others = async {
+        eventually("the file waits", || async {
+            !proxy.failed.lock().unwrap().is_empty()
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), send(&an, &room_id, "sau"))
+            .await
+            .expect("a text does not wait for the file");
+        becomes("the text", &shown, |shown| shown.arrived() == ["sau"]).await;
+    };
+    let file = tokio::time::timeout(Duration::from_secs(60), file);
+    let (file, ()) = tokio::join!(file, others);
+    assert!(file.expect("it gives up").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_at_once_beside_the_queue_survives_every_new_room_key() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    // Every message gets a key of its own, so two that are encrypted together would share a spent one.
+    let encryption = json!({ "algorithm": "m.megolm.v1.aes-sha2", "rotation_period_msgs": 1 });
+    an.set_room_state(&room_id, "m.room.encryption", &encryption)
+        .await
+        .unwrap();
+    eventually("the setting is known", || async {
+        an.room_state(&room_id, "m.room.encryption").await.unwrap() == Some(encryption.clone())
+    })
+    .await;
+    let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
+    let text = |body: String| json!({ "msgtype": "m.text", "body": body });
+    for n in 0..10 {
+        let (a, b) = (format!("a{n}"), format!("b{n}"));
+        let (a_text, b_text) = (text(a.clone()), text(b.clone()));
+        let queued = format!("q{n}");
+        let ((), one, two, three) = tokio::join!(
+            async {
+                send(&an, &room_id, &queued).await;
+            },
+            an.send_now(&room_id, "m.room.message", &a_text, &a),
+            an.send_now(&room_id, "m.room.message", &b_text, &b),
+            an.send_text(&room_id, "t"),
+        );
+        one.unwrap();
+        two.unwrap();
+        three.unwrap();
+    }
+    becomes("nothing waits", &an_shown, |shown| shown.pending.is_empty()).await;
+    becomes("all is read", &binh_shown, |shown| {
+        shown.arrived().len() == 40
+    })
+    .await;
 }
