@@ -532,6 +532,10 @@ impl BridgeClient {
             .recover(recovery_key)
             .await
             .map_err(recovery_error)?;
+        // The key may be right while the homeserver has nothing, or nothing of this identity, for it to open.
+        if self.trust().await? != DeviceTrust::Verified {
+            return Err(BridgeError::IdentityIncomplete);
+        }
         self.note_identity_finished(true).await
     }
 
