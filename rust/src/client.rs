@@ -539,9 +539,13 @@ impl BridgeClient {
         self.note_identity_finished(true).await
     }
 
-    /// Replaces the recovery key; the old one stops working.
+    /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
+    /// private keys of the identity: a recovery key made without them would open nothing.
     pub async fn new_recovery_key(&self) -> Result<String> {
         self.require_verified().await?;
+        if !self.holds_identity().await {
+            return Err(BridgeError::IdentityIncomplete);
+        }
         self.client
             .encryption()
             .recovery()
