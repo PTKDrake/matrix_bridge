@@ -2,7 +2,6 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use futures_util::StreamExt;
 use matrix_bridge::{
     BridgeClient, BridgeError, DeviceTrust, PendingState, SyncState, matrix_sdk::ruma::RoomId,
 };
@@ -15,7 +14,7 @@ async fn follow(client: &BridgeClient, room_id: &RoomId) -> Arc<Mutex<Vec<Vec<St
     let told = Arc::new(Mutex::new(Vec::new()));
     let filled = told.clone();
     tokio::spawn(async move {
-        while let Some(changed) = changes.next().await {
+        while let Some(changed) = changes.recv().await {
             filled.lock().unwrap().push(changed);
         }
     });
