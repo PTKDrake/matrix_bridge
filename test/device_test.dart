@@ -205,6 +205,28 @@ require_exp = true
     second.dispose();
   });
 
+  test('changes of the devices end with an error without a session', () async {
+    final unused = await MatrixDevice.open(
+      homeserverUrl: url,
+      storePath: '${data.path}/UNUSED',
+      storeKey: 'store key',
+    );
+    await expectLater(
+      unused.deviceChanges(),
+      emitsInOrder([
+        emitsError(
+          isA<AnyhowException>().having(
+            (error) => error.message,
+            'message',
+            contains('not verified'),
+          ),
+        ),
+        emitsDone,
+      ]),
+    );
+    unused.dispose();
+  });
+
   test('a verified device scans the code of a new one', () async {
     final old = await device('binh', 'BINH1');
     await old.createIdentity();

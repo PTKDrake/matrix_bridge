@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`
+// These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`, `tell`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
@@ -32,7 +32,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   Future<String> createIdentity();
 
   /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
-  /// listening. One that logged out is not told.
+  /// listening. One that logged out is not told. Before `restore` the stream has only an error.
   Stream<List<String>> deviceChanges();
 
   /// The devices of the account, as the homeserver lists them now.
@@ -61,7 +61,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   });
 
   /// The members of a room whose chat identity is not the one this device knew, now and after every change, until Dart
-  /// stops listening. Nothing can be sent there while there is one.
+  /// stops listening. Nothing can be sent there while there is one. A room the device does not know has only an error.
   Stream<List<String>> identityChanges({required String roomId});
 
   /// `keys` is a JSON list in the format of a key export, all of the room. Returns how many were new.
