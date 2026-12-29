@@ -3,6 +3,7 @@
 use std::{
     net::TcpListener,
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -29,6 +30,10 @@ use matrix_bridge::{
 use serde_json::json;
 use sha2::Sha256;
 use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
 
 const SECRET: &str = "matrix-bridge-test-secret-that-is-long-enough";
 pub const JWT_LOGIN: &str = "org.matrix.login.jwt";
@@ -107,26 +112,7 @@ require_exp = true
 
     /// Logs a device in, as the backend of an app does, and returns what the backend gives the app.
     pub async fn session(&self, user: &str, device_id: &str) -> Session {
-        let client = Client::builder()
-            .homeserver_url(&self.url)
-            .build()
-            .await
-            .unwrap();
-        let data = json!({ "token": token(user) }).as_object().unwrap().clone();
-        let response = client
-            .matrix_auth()
-            .login_custom(JWT_LOGIN, data)
-            .unwrap()
-            .device_id(device_id)
-            .initial_device_display_name(&format!("Test · {device_id}"))
-            .send()
-            .await
-            .unwrap();
-        Session {
-            user_id: response.user_id.to_string(),
-            device_id: response.device_id.to_string(),
-            access_token: response.access_token,
-        }
+        login(&self.url, user, device_id).await
     }
 
     /// A new device of `user`, logged in and syncing.
@@ -134,6 +120,25 @@ require_exp = true
         let client = self.open(device_id, "store key").await.unwrap();
         client
             .restore(self.session(user, device_id).await)
+            .await
+            .unwrap();
+        client.start_sync();
+        client
+    }
+
+    /// `device`, straight to the homeserver when others go through a proxy.
+    #[allow(dead_code)] // Not every test has a proxy.
+    pub async fn device_beside(&self, proxy: &Proxy, user: &str, device_id: &str) -> BridgeClient {
+        let beside = proxy.homeserver.clone();
+        let client = BridgeClient::open(ClientConfig {
+            homeserver_url: beside.clone(),
+            store_path: self.store(device_id),
+            store_key: "store key".to_owned(),
+        })
+        .await
+        .unwrap();
+        client
+            .restore(login(&beside, user, device_id).await)
             .await
             .unwrap();
         client.start_sync();
@@ -151,6 +156,25 @@ require_exp = true
 
     pub fn store(&self, device_id: &str) -> std::path::PathBuf {
         self.data.path().join("devices").join(device_id)
+    }
+}
+
+async fn login(url: &str, user: &str, device_id: &str) -> Session {
+    let client = Client::builder().homeserver_url(url).build().await.unwrap();
+    let data = json!({ "token": token(user) }).as_object().unwrap().clone();
+    let response = client
+        .matrix_auth()
+        .login_custom(JWT_LOGIN, data)
+        .unwrap()
+        .device_id(device_id)
+        .initial_device_display_name(&format!("Test · {device_id}"))
+        .send()
+        .await
+        .unwrap();
+    Session {
+        user_id: response.user_id.to_string(),
+        device_id: response.device_id.to_string(),
+        access_token: response.access_token,
     }
 }
 
@@ -278,4 +302,119 @@ pub fn file(name: &str, mime_type: &str, data: Vec<u8>) -> OutgoingFile {
         data,
         ..OutgoingFile::default()
     }
+}
+
+/// What stands between a device and the homeserver, and fails as a network or a reverse proxy does.
+#[allow(dead_code)] // Not every test needs one.
+pub struct Proxy {
+    homeserver: String,
+    failing: Arc<Mutex<Option<(String, Failure)>>>,
+    /// The method and the path of each request that failed.
+    pub failed: Arc<Mutex<Vec<String>>>,
+}
+
+#[allow(dead_code)] // As above.
+#[derive(Clone, Copy)]
+pub enum Failure {
+    /// The connection breaks.
+    Break,
+    /// No answer comes.
+    Silence,
+    /// The proxy answers this itself, with a body that is no JSON.
+    Status(&'static str),
+}
+
+#[allow(dead_code)] // As above.
+impl Proxy {
+    /// Devices that are opened from now on reach the homeserver through it.
+    pub async fn before(server: &mut Homeserver) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let homeserver = server.url.trim_start_matches("http://").to_owned();
+        server.url = format!("http://{address}");
+        let proxy = Self {
+            homeserver: format!("http://{homeserver}"),
+            failing: Arc::default(),
+            failed: Arc::default(),
+        };
+        let (failing, failed) = (proxy.failing.clone(), proxy.failed.clone());
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let (failing, failed) = (failing.clone(), failed.clone());
+                let homeserver = homeserver.clone();
+                tokio::spawn(async move { pass(client, &homeserver, &failing, &failed).await });
+            }
+        });
+        proxy
+    }
+
+    /// Fails every request whose method and path have `part` in them.
+    pub fn fail(&self, part: &str, failure: Failure) {
+        *self.failing.lock().unwrap() = Some((part.to_owned(), failure));
+    }
+
+    pub fn heal(&self) {
+        *self.failing.lock().unwrap() = None;
+    }
+}
+
+/// One request on each connection, so each can fail on its own.
+async fn pass(
+    mut client: TcpStream,
+    homeserver: &str,
+    failing: &Mutex<Option<(String, Failure)>>,
+    failed: &Mutex<Vec<String>>,
+) -> Option<()> {
+    let mut read = Vec::new();
+    let end = loop {
+        if let Some(end) = read.windows(4).position(|four| four == b"\r\n\r\n") {
+            break end;
+        }
+        if client.read_buf(&mut read).await.ok()? == 0 {
+            return None;
+        }
+    };
+    let head = String::from_utf8(read[..end].to_vec()).ok()?;
+    let request = head.lines().next()?.to_owned();
+    let failure = failing.lock().unwrap().clone();
+    if let Some((part, failure)) = failure
+        && request.contains(&part)
+    {
+        failed.lock().unwrap().push(request);
+        match failure {
+            Failure::Break => return None,
+            Failure::Silence => std::future::pending().await,
+            Failure::Status(status) => {
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy"
+                );
+                client.write_all(answer.as_bytes()).await.ok()?;
+                client.shutdown().await.ok()?;
+                let _ = tokio::io::copy(&mut client, &mut tokio::io::sink()).await;
+                return None;
+            }
+        }
+    }
+    let mut server = TcpStream::connect(homeserver).await.ok()?;
+    let head: Vec<_> = head
+        .lines()
+        .filter(|line| !line.to_ascii_lowercase().starts_with("connection:"))
+        .chain(["Connection: close"])
+        .collect();
+    server
+        .write_all((head.join("\r\n") + "\r\n\r\n").as_bytes())
+        .await
+        .ok()?;
+    server.write_all(&read[end + 4..]).await.ok()?;
+    let (mut from_client, mut to_client) = client.split();
+    let (mut from_server, mut to_server) = server.split();
+    let up = async {
+        let _ = tokio::io::copy(&mut from_client, &mut to_server).await;
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = up => {}
+        _ = tokio::io::copy(&mut from_server, &mut to_client) => {}
+    }
+    to_client.shutdown().await.ok()
 }

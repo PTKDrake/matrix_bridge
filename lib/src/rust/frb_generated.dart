@@ -6003,6 +6003,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   );
 
   /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+  /// For a type of the Matrix specification with content it should not have, it is what was before.
   Future<String?> accountData({required String eventType}) => RustLib
       .instance
       .api
@@ -6044,7 +6045,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   Future<List<MatrixAccountDevice>> devices() =>
       RustLib.instance.api.crateApiMatrixDeviceDevices(that: this);
 
-  /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps it.
+  /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps one of up to 20 MB for a
+  /// while.
   Future<Uint8List> downloadEncrypted({required String file}) => RustLib
       .instance
       .api
@@ -6071,7 +6073,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   );
 
   /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
-  /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on.
+  /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on. When only the
+  /// answer of the homeserver is lost, `trust` is `Unverified` and it takes another reset.
   Future<String> finishReset({
     required MatrixIdentityReset reset,
     required String auth,
@@ -6303,8 +6306,9 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   );
 
   /// Sends a message at once, past the queue of `send`, and returns its event ID; no pending message tells of it.
-  /// `content` is a JSON object. Refuses what `send` does. After a failure the room may have it all the same: trying
-  /// again with the same `transaction_id`, on this device, never sends it twice.
+  /// `content` is a JSON object. Refuses what `send` does, and is `SyncTimeout` when the device is not online: only a sync
+  /// tells who replaced their identity. After a failure the room may have it all the same: trying again with the same
+  /// `transaction_id`, on this device, never sends it twice.
   Future<String> sendNow({
     required String roomId,
     required String eventType,

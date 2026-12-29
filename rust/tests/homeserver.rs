@@ -703,6 +703,52 @@ async fn a_recovery_key_is_known_as_the_current_one_until_it_is_replaced() {
     assert_ne!(new_id, id);
 }
 
+/// Account data cannot be deleted, so clients leave an empty object, which is not what the type should have.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_is_not_current_once_the_secret_storage_is_emptied() {
+    const DEFAULT: &str = "m.secret_storage.default_key";
+    let server = Homeserver::start().await;
+    let (an, other) = (
+        server.device("an", "AN1").await,
+        server.device("an", "AN2").await,
+    );
+    let key = an.create_identity().await.unwrap();
+    let id = an.recovery_key_id(&key).await.unwrap().unwrap();
+    let of_key = format!("m.secret_storage.key.{id}");
+    let mut content = an.fetch_account_data(&of_key).await.unwrap().unwrap();
+
+    // Without these any key would seem to be the right one.
+    let whole = content.clone();
+    content.as_object_mut().unwrap().remove("mac");
+    an.set_account_data(&of_key, &content).await.unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap(), None);
+    an.set_account_data(&of_key, &json!({})).await.unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap(), None);
+    an.set_account_data(&of_key, &whole).await.unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap().as_ref(), Some(&id));
+
+    eventually("the other device has the key", || async {
+        other.account_data(DEFAULT).await.unwrap() == Some(json!({ "key": id }))
+    })
+    .await;
+    let mut changes = other.account_data_changes();
+    an.set_account_data(DEFAULT, &json!({})).await.unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap(), None);
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while changes.recv().await.unwrap() != DEFAULT {}
+    })
+    .await
+    .expect("the change is told");
+    // Some homeservers tell of an empty object as of nothing.
+    let now = other.fetch_account_data(DEFAULT).await.unwrap();
+    assert!(now.is_none_or(|now| now == json!({})));
+
+    for content in [json!([]), json!("text"), json!(null)] {
+        let refused = an.set_account_data("org.example.note", &content).await;
+        assert!(refused.is_err());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_devices_of_the_account() {
     let server = Homeserver::start().await;

@@ -8,7 +8,7 @@ use matrix_bridge::{
     matrix_sdk::ruma::{RoomId, api::client::room::create_room::v3::Request as CreateRoom},
 };
 use serde_json::{Value, json};
-use support::{Homeserver, encrypted_room, eventually, file, reads};
+use support::{Failure, Homeserver, Proxy, encrypted_room, eventually, file, reads};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -639,4 +639,105 @@ async fn a_picture_and_a_video_tell_what_they_are() {
     assert!(info["thumbnail_file"].is_object());
     assert_eq!(unknown["msgtype"], "m.video");
     assert!(unknown["info"]["thumbnail_file"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_looks_for_what_it_answers_holds_nothing_else() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&binh, &room_id);
+    proxy.fail("/event/", Failure::Status("502 Bad Gateway"));
+    let unknown = matrix_bridge::matrix_sdk::ruma::EventId::parse("$unknown").unwrap();
+    let sending = an.send_file(
+        &room_id,
+        file("a.txt", "text/plain", vec![1]),
+        Some(unknown),
+    );
+    let others = async {
+        eventually("the file waits", || async {
+            !proxy.failed.lock().unwrap().is_empty()
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), send(&an, &room_id, "sau"))
+            .await
+            .expect("a text does not wait for the file");
+        becomes("the text", &shown, |shown| shown.arrived() == ["sau"]).await;
+    };
+    let sending = tokio::time::timeout(Duration::from_secs(60), sending);
+    let (sent, ()) = tokio::join!(sending, others);
+    assert!(sent.expect("it gives up").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_at_once_beside_the_queue_survives_every_new_room_key() {
+    let server = Homeserver::start().await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    // Every message gets a key of its own, so two that are encrypted together would share a spent one.
+    let encryption = json!({ "algorithm": "m.megolm.v1.aes-sha2", "rotation_period_msgs": 1 });
+    an.set_room_state(&room_id, "m.room.encryption", &encryption)
+        .await
+        .unwrap();
+    eventually("the setting is known", || async {
+        an.room_state(&room_id, "m.room.encryption").await.unwrap() == Some(encryption.clone())
+    })
+    .await;
+    let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));
+    let text = |body: String| json!({ "msgtype": "m.text", "body": body });
+    for n in 0..10 {
+        let (a, b) = (format!("a{n}"), format!("b{n}"));
+        let (a_text, b_text) = (text(a.clone()), text(b.clone()));
+        let queued = format!("q{n}");
+        let ((), one, two, three) = tokio::join!(
+            async {
+                send(&an, &room_id, &queued).await;
+            },
+            an.send_now(&room_id, "m.room.message", &a_text, &a),
+            an.send_now(&room_id, "m.room.message", &b_text, &b),
+            an.send_text(&room_id, "t"),
+        );
+        one.unwrap();
+        two.unwrap();
+        three.unwrap();
+    }
+    becomes("nothing waits", &an_shown, |shown| shown.pending.is_empty()).await;
+    becomes("all is read", &binh_shown, |shown| {
+        shown.arrived().len() == 40
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_what_its_own_key_makes_of_it() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let picture = b"the picture of a link".to_vec();
+    let file = an.upload_encrypted(picture.clone()).await.unwrap();
+    // Whoever is in the room knows the address and the hash, and can send them with another key.
+    let mut forged = file.clone();
+    forged["key"]["k"] = json!("A".repeat(43));
+    let garbage = binh.download_encrypted(forged.clone()).await.unwrap();
+    assert_ne!(garbage, picture);
+    assert_eq!(
+        binh.download_encrypted(file.clone()).await.unwrap(),
+        picture
+    );
+    assert_eq!(binh.download_encrypted(forged).await.unwrap(), garbage);
+    assert_eq!(
+        binh.download_encrypted(file.clone()).await.unwrap(),
+        picture
+    );
+    let mut wrong = file.clone();
+    wrong["hashes"]["sha256"] = json!("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
+    assert!(binh.download_encrypted(wrong).await.is_err());
+    assert!(!an.upload_encrypted(Vec::new()).await.unwrap().is_null());
+
+    proxy.fail("/media/", Failure::Status("502 Bad Gateway"));
+    // Kept from before.
+    assert_eq!(binh.download_encrypted(file).await.unwrap(), picture);
+    let failed = tokio::time::timeout(Duration::from_secs(60), an.upload_encrypted(picture));
+    assert!(failed.await.expect("it gives up").is_err());
 }

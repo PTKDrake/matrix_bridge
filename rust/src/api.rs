@@ -312,7 +312,8 @@ impl MatrixDevice {
     }
 
     /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
-    /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on.
+    /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on. When only the
+    /// answer of the homeserver is lost, `trust` is `Unverified` and it takes another reset.
     pub async fn finish_reset(&self, reset: MatrixIdentityReset, auth: String) -> Answer<String> {
         let auth = serde_json::from_str(&auth).map_err(invalid)?;
         Ok(self.client().finish_reset(reset.reset, auth).await?)
@@ -525,8 +526,9 @@ impl MatrixDevice {
     }
 
     /// Sends a message at once, past the queue of `send`, and returns its event ID; no pending message tells of it.
-    /// `content` is a JSON object. Refuses what `send` does. After a failure the room may have it all the same: trying
-    /// again with the same `transaction_id`, on this device, never sends it twice.
+    /// `content` is a JSON object. Refuses what `send` does, and is `SyncTimeout` when the device is not online: only a sync
+    /// tells who replaced their identity. After a failure the room may have it all the same: trying again with the same
+    /// `transaction_id`, on this device, never sends it twice.
     pub async fn send_now(
         &self,
         room_id: String,
@@ -639,7 +641,8 @@ impl MatrixDevice {
         Ok(self.client().upload_encrypted(data).await?.to_string())
     }
 
-    /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps it.
+    /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps one of up to 20 MB for a
+    /// while.
     pub async fn download_encrypted(&self, file: String) -> Answer<Vec<u8>> {
         let file = serde_json::from_str(&file).map_err(invalid)?;
         Ok(self.client().download_encrypted(file).await?)
@@ -703,6 +706,7 @@ impl MatrixDevice {
     }
 
     /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+    /// For a type of the Matrix specification with content it should not have, it is what was before.
     pub async fn account_data(&self, event_type: String) -> Answer<Option<String>> {
         let content = self.client().account_data(&event_type).await?;
         Ok(content.map(|content| content.to_string()))

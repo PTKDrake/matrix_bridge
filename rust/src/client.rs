@@ -41,7 +41,8 @@ use tokio::{
 use crate::{
     devices::keep_asking_for_secrets,
     error::{BridgeError, Result, sdk},
-    sending::keep_sending,
+    identities::changed_identities,
+    sending::{SendingGate, keep_sending},
     verification::{Incoming, IncomingVerification, listen},
 };
 
@@ -112,7 +113,9 @@ pub struct BridgeClient {
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
     pub(crate) timelines: std::sync::Mutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
     /// Held while a message is queued, and while the queues are opened or closed.
-    pub(crate) sending_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) sending_gate: Arc<tokio::sync::Mutex<SendingGate>>,
+    /// Held by what is sent past the queue of a room.
+    pub(crate) sending_alone: std::sync::Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<()>>>>,
     sending: std::sync::Mutex<Option<JoinHandle<()>>>,
     secrets: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// What follows the SDK for a listener. Dropping it ends them: each holds the client of the SDK.
@@ -164,6 +167,7 @@ impl BridgeClient {
             rooms: std::sync::Mutex::new(None),
             timelines: std::sync::Mutex::default(),
             sending_gate: Arc::default(),
+            sending_alone: std::sync::Mutex::default(),
             sending: std::sync::Mutex::new(None),
             secrets: std::sync::Mutex::new(None),
             watching: std::sync::Mutex::default(),
@@ -256,11 +260,18 @@ impl BridgeClient {
     pub async fn stop_sync(&self) -> bool {
         let task = self.sync.lock().expect("sync lock").take();
         let Some(task) = task else { return false };
-        let syncing = !task.is_finished();
+        let was_syncing = !task.is_finished();
         task.abort();
         let _ = task.await;
-        self.sync_state.send_replace(SyncState::Waiting);
-        syncing
+        // A device that was signed out stays so, and its sync has just ended if it was still there.
+        let is_signed_out = !self.sync_state.send_if_modified(|state| {
+            let changes = *state != SyncState::SignedOut;
+            if changes {
+                *state = SyncState::Waiting;
+            }
+            changes
+        });
+        was_syncing && !is_signed_out
     }
 
     pub fn sync_state(&self) -> watch::Receiver<SyncState> {
@@ -338,6 +349,16 @@ impl BridgeClient {
             .set_custom_value_no_read(IDENTITY_FINISHED, vec![is_finished.into()])
             .await
             .map_err(sdk)
+    }
+
+    /// The public key of the identity of the account, as the store knows it.
+    async fn known_identity(&self) -> Result<Option<String>> {
+        let user_id = self.client.user_id().ok_or(BridgeError::NotVerified)?;
+        let identity = self.client.encryption().get_user_identity(user_id).await;
+        Ok(identity.map_err(sdk)?.and_then(|identity| {
+            let key = identity.master_key().get_first_key()?;
+            Some(key.to_base64())
+        }))
     }
 
     async fn forget_identity_finished(&self) -> Result<()> {
@@ -549,7 +570,8 @@ impl BridgeClient {
     /// and makes a new recovery key.
     ///
     /// When the homeserver refuses, everything is as before. After an error later on, `trust` is `NoIdentity` and
-    /// `create_identity` goes on.
+    /// `create_identity` goes on. When only the answer of the homeserver is lost, nobody has the new identity: `trust` is
+    /// `Unverified`, and it takes another reset.
     pub async fn finish_reset(
         &self,
         reset: IdentityReset,
@@ -559,10 +581,22 @@ impl BridgeClient {
             if let Some(handle) = &reset.handle {
                 let auth: AuthData = serde_json::from_value(auth).map_err(sdk)?;
                 // Noted before, as the app may be closed right after the homeserver took the identity.
-                let had_identity = self.holds_identity().await;
+                let store = self.client.state_store();
+                let note = store.get_custom_value(IDENTITY_FINISHED).await;
+                let note = note.map_err(sdk)?;
+                let before = self.known_identity().await?;
                 self.note_identity_finished(false).await?;
                 if let Err(error) = handle.auth(auth).await {
-                    self.note_identity_finished(had_identity).await?;
+                    // The error may come after the homeserver took the identity, which this device has then.
+                    if self.known_identity().await? == before {
+                        match note {
+                            Some(note) => store
+                                .set_custom_value_no_read(IDENTITY_FINISHED, note)
+                                .await
+                                .map_err(sdk)?,
+                            None => self.forget_identity_finished().await?,
+                        }
+                    }
                     return Err(sdk(error));
                 }
             } else {
@@ -581,7 +615,8 @@ impl BridgeClient {
         }
     }
 
-    /// Sends a text message; never in clear, and never from a device that is not verified.
+    /// Sends a text message; never in clear, never from a device that is not verified, and never to someone who replaced
+    /// their identity.
     pub async fn send_text(&self, room_id: &RoomId, body: &str) -> Result<String> {
         self.require_verified().await?;
         let room = self
@@ -596,10 +631,16 @@ impl BridgeClient {
         {
             return Err(BridgeError::RoomNotEncrypted);
         }
-        let sent = room
-            .send(RoomMessageEventContent::text_plain(body))
-            .await
-            .map_err(sdk)?;
+        if !changed_identities(&room).await?.is_empty() {
+            return Err(BridgeError::IdentityChanged);
+        }
+        let sent = self
+            .send_alone(room_id, async {
+                room.send(RoomMessageEventContent::text_plain(body))
+                    .await
+                    .map_err(sdk)
+            })
+            .await?;
         Ok(sent.response.event_id.to_string())
     }
 
