@@ -8,7 +8,7 @@ use matrix_bridge::{
     matrix_sdk::ruma::{RoomId, api::client::room::create_room::v3::Request as CreateRoom},
 };
 use serde_json::{Value, json};
-use support::{Homeserver, encrypted_room, eventually, reads};
+use support::{Failure, Homeserver, Proxy, encrypted_room, eventually, reads};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -509,4 +509,29 @@ async fn a_file_answers_a_message_also_without_network() {
         })
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_looks_for_what_it_answers_holds_nothing_else() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let room_id = encrypted_room(&an, &binh).await;
+    let shown = timeline(&binh, &room_id);
+    proxy.fail("/event/", Failure::Status("502 Bad Gateway"));
+    let unknown = matrix_bridge::matrix_sdk::ruma::EventId::parse("$unknown").unwrap();
+    let file = an.send_file(&room_id, "a.txt", "text/plain", vec![1], Some(unknown));
+    let others = async {
+        eventually("the file waits", || async {
+            !proxy.failed.lock().unwrap().is_empty()
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), send(&an, &room_id, "sau"))
+            .await
+            .expect("a text does not wait for the file");
+        becomes("the text", &shown, |shown| shown.arrived() == ["sau"]).await;
+    };
+    let file = tokio::time::timeout(Duration::from_secs(60), file);
+    let (file, ()) = tokio::join!(file, others);
+    assert!(file.expect("it gives up").is_err());
 }

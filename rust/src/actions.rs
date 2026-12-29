@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use matrix_sdk::{
     config::RequestConfig,
+    deserialized_responses::TimelineEvent,
     ruma::{
         EventId, OwnedUserId, RoomId, TransactionId,
         api::client::{
@@ -13,22 +14,24 @@ use matrix_sdk::{
             redact::redact_event,
             state::send_state_event,
         },
+        api::error::ErrorKind,
         events::{
             MessageLikeEventType, RoomAccountDataEventType, StateEventType,
             reaction::ReactionEventContent, relation::Annotation,
         },
-        serde::Raw,
     },
 };
-use serde_json::{Value, value::to_raw_value};
+use serde_json::Value;
 
 use crate::{
     BridgeClient,
+    account_data::object,
     error::{BridgeError, Result, sdk},
+    rooms::{cached, relation},
 };
 
 /// The user waits for the answer, so it comes soon, also when the network is gone.
-fn soon() -> RequestConfig {
+pub(crate) fn soon() -> RequestConfig {
     RequestConfig::new()
         .retry_limit(2)
         .timeout(Duration::from_secs(15))
@@ -49,8 +52,8 @@ impl BridgeClient {
             return Err(BridgeError::NeverEncrypted);
         }
         let room = {
-            let _gate = self.sending_gate.lock().await;
-            self.writable_room(room_id).await?
+            let gate = self.sending_gate.lock().await;
+            self.writable_room(room_id, *gate).await?
         };
         // The keys of the room may have to go to every device in it first.
         let sent = tokio::time::timeout(
@@ -77,7 +80,7 @@ impl BridgeClient {
             room_id.to_owned(),
             StateEventType::from(event_type),
             String::new(),
-            Raw::from_json(to_raw_value(content).map_err(sdk)?),
+            object(content)?,
         );
         self.client
             .send(request)
@@ -88,7 +91,7 @@ impl BridgeClient {
     }
 
     /// Reacts to a message with `key`, in clear as every Matrix client does: the homeserver sees the reaction. Returns
-    /// its event ID, with which `redact` removes it.
+    /// its event ID, with which `redact` removes it; also that of one the message has already.
     pub async fn react(&self, room_id: &RoomId, event_id: &EventId, key: &str) -> Result<String> {
         let content =
             ReactionEventContent::new(Annotation::new(event_id.to_owned(), key.to_owned()));
@@ -98,13 +101,42 @@ impl BridgeClient {
             &content,
         )
         .map_err(sdk)?;
-        let sent = self
-            .client
-            .send(request)
-            .with_request_config(soon())
+        let sent = self.client.send(request).with_request_config(soon()).await;
+        match sent {
+            Ok(sent) => Ok(sent.event_id.to_string()),
+            // The answer to an attempt before may have been lost.
+            Err(error)
+                if error.client_api_error_kind() == Some(&ErrorKind::DuplicateAnnotation) =>
+            {
+                let known = self.own_reaction(room_id, event_id, key).await?;
+                known.ok_or_else(|| sdk(error))
+            }
+            Err(error) => Err(sdk(error)),
+        }
+    }
+
+    /// The reaction of the user with `key`, when the device has it already.
+    async fn own_reaction(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        key: &str,
+    ) -> Result<Option<String>> {
+        let user_id = self.user_id()?;
+        let events = cached(&self.client, room_id)
+            .await?
+            .events()
             .await
             .map_err(sdk)?;
-        Ok(sent.event_id.to_string())
+        let found = events.iter().rev().find(|event| {
+            event.sender().as_ref() == Some(&user_id)
+                && relation(event).is_some_and(|other| {
+                    other["event_id"] == event_id.as_str() && other["key"] == key
+                })
+        });
+        Ok(found
+            .and_then(TimelineEvent::event_id)
+            .map(|event_id| event_id.to_string()))
     }
 
     /// Takes an event of the user back, for everyone: a message, or a reaction. One already taken back stays so.
@@ -141,9 +173,8 @@ impl BridgeClient {
                 .map(Some)
                 .map_err(sdk),
             Err(error)
-                if error
-                    .as_client_api_error()
-                    .is_some_and(|error| error.status_code.as_u16() == 404) =>
+                // What stands before a homeserver that is gone may say 404 as well.
+                if error.client_api_error_kind() == Some(&ErrorKind::NotFound) =>
             {
                 Ok(None)
             }
@@ -162,7 +193,7 @@ impl BridgeClient {
             self.user_id()?,
             room_id.to_owned(),
             RoomAccountDataEventType::from(event_type),
-            Raw::from_json(to_raw_value(content).map_err(sdk)?),
+            object(content)?,
         );
         self.client
             .send(request)

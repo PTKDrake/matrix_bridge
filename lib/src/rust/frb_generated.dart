@@ -5559,6 +5559,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   );
 
   /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+  /// For a type of the Matrix specification with content it should not have, it is what was before.
   Future<String?> accountData({required String eventType}) => RustLib
       .instance
       .api
@@ -5621,7 +5622,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   );
 
   /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key. When the homeserver refuses,
-  /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on.
+  /// everything is as before. After an error later on, `trust` is `NoIdentity` and `create_identity` goes on. When only the
+  /// answer of the homeserver is lost, `trust` is `Unverified` and it takes another reset.
   Future<String> finishReset({
     required MatrixIdentityReset reset,
     required String auth,
