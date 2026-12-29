@@ -9,6 +9,7 @@ use matrix_sdk::ruma::{
 };
 use matrix_sdk_base::crypto::{
     secret_storage::{AesHmacSha2EncryptedData, SecretStorageKey},
+    store::types::BackupDecryptionKey,
     vodozemac::Ed25519SecretKey,
 };
 use serde_json::{Map, Value, value::to_raw_value};
@@ -84,8 +85,8 @@ impl BridgeClient {
         ))
     }
 
-    /// The ID of the key of secret storage that this recovery key is, while it brings the identity of the account back;
-    /// none once another device replaced it, or when the homeserver has no private keys of the identity for it. Asks the
+    /// The ID of the key of secret storage that this recovery key is, while it brings the identity and the key backup of the account back;
+    /// none once another device replaced it, or when the homeserver does not have all their private keys for it. Asks the
     /// homeserver. A passphrase is a `MalformedRecoveryKey`.
     pub async fn recovery_key_id(&self, recovery_key: &str) -> Result<Option<String>> {
         // A key that is right for nothing: what is not refused for its form is refused as another key.
@@ -123,7 +124,21 @@ impl BridgeClient {
                 };
             }
         };
-        Ok(self.opens_identity(&key).await?.then_some(key_id))
+        let is_current = self.opens_identity(&key).await? && self.opens_backup(&key).await?;
+        Ok(is_current.then_some(key_id))
+    }
+
+    /// Whether the homeserver has, for this key, the private key of the key backup; also when there is no backup.
+    async fn opens_backup(&self, key: &SecretStorageKey) -> Result<bool> {
+        let Some(backup) = self.current_backup().await? else {
+            return Ok(true);
+        };
+        let secret = self.fetch_account_data(SecretName::RecoveryKey.as_str());
+        let private = secret
+            .await?
+            .and_then(|secret| decrypted(key, &SecretName::RecoveryKey, &secret))
+            .and_then(|private| BackupDecryptionKey::from_base64(&private).ok());
+        Ok(private.is_some_and(|private| private.backup_key_matches(&backup)))
     }
 
     /// Whether the homeserver has, for this key, the private keys of the identity it tells others of.
@@ -148,7 +163,9 @@ impl BridgeClient {
             };
             let public: Value = public.deserialize_as_unchecked().map_err(sdk)?;
             let secret = self.fetch_account_data(name.as_str()).await?;
-            let private = secret.and_then(|secret| private_key(key, &name, &secret));
+            let private = secret
+                .and_then(|secret| decrypted(key, &name, &secret))
+                .and_then(|private| Ed25519SecretKey::from_base64(&private).ok());
             let is_same = private.is_some_and(|private| {
                 let of_private = private.public_key().to_base64();
                 let keys = public["keys"].as_object();
@@ -168,14 +185,10 @@ pub(crate) fn object<T>(content: &Value) -> Result<Raw<T>> {
     Ok(Raw::from_json(to_raw_value(&content).map_err(sdk)?))
 }
 
-/// The private key in the content of a secret, when this key of secret storage opens it.
-fn private_key(
-    key: &SecretStorageKey,
-    name: &SecretName,
-    secret: &Value,
-) -> Option<Ed25519SecretKey> {
+/// What a secret is, when this key of secret storage opens it.
+fn decrypted(key: &SecretStorageKey, name: &SecretName, secret: &Value) -> Option<String> {
     let encrypted = secret["encrypted"][key.key_id()].clone();
     let encrypted: AesHmacSha2EncryptedData = serde_json::from_value(encrypted).ok()?;
-    let private = key.decrypt(&encrypted, name).ok()?;
-    Ed25519SecretKey::from_base64(std::str::from_utf8(&private).ok()?).ok()
+    let secret = key.decrypt(&encrypted, name).ok()?;
+    std::str::from_utf8(&secret).ok().map(str::to_owned)
 }

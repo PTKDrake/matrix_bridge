@@ -472,6 +472,74 @@ async fn a_reset_of_another_client_changes_nothing() {
     assert!(binh.recovery_key_id(&key).await.unwrap().is_some());
 }
 
+/// The new recovery key would stop working, and that of the reset would open nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_that_something_came_before_changes_nothing() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let begin = async |asks: bool| {
+        if !asks {
+            proxy.fail("/keys/device_signing/upload", Failure::Authorize("an"));
+        }
+        let begun = an.reset_identity().await.unwrap();
+        proxy.heal();
+        let session = begun.auth_session().unwrap();
+        assert_eq!(session.is_some(), asks);
+        let auth = json!({ "type": JWT_LOGIN, "session": session, "token": token("an") });
+        (begun, auth)
+    };
+
+    // This device finished it already.
+    let (begun, auth) = begin(false).await;
+    let key = an.create_identity().await.unwrap();
+    assert!(matches!(
+        an.finish_reset(begun, auth).await,
+        Err(BridgeError::IdentityExists)
+    ));
+    assert_eq!(an.trust().await.unwrap(), DeviceTrust::Verified);
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
+
+    // It began another one since.
+    let (first, first_auth) = begin(false).await;
+    let (second, second_auth) = begin(false).await;
+    assert!(matches!(
+        an.finish_reset(first, first_auth).await,
+        Err(BridgeError::IdentityExists)
+    ));
+    let key = an.finish_reset(second, second_auth).await.unwrap();
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
+
+    // Another device replaced the identity.
+    for (asks, device_id) in [(false, "AN2"), (true, "AN3")] {
+        let (begun, auth) = begin(asks).await;
+        let other = server.device("an", device_id).await;
+        let key = reset(&other, "an").await.unwrap();
+        assert!(matches!(
+            an.finish_reset(begun, auth).await,
+            Err(BridgeError::IdentityExists)
+        ));
+        assert_eq!(an.trust().await.unwrap(), DeviceTrust::Unverified);
+        assert_eq!(other.trust().await.unwrap(), DeviceTrust::Verified);
+        assert!(other.recovery_key_id(&key).await.unwrap().is_some());
+        an.recover(&key).await.unwrap();
+    }
+
+    // This one was verified meanwhile: the user found their key.
+    let late = server.device("an", "AN4").await;
+    let begun = late.reset_identity().await.unwrap();
+    let session = begun.auth_session().unwrap();
+    let auth = json!({ "type": JWT_LOGIN, "session": session, "token": token("an") });
+    let key = an.new_recovery_key().await.unwrap();
+    late.recover(&key).await.unwrap();
+    assert!(matches!(
+        late.finish_reset(begun, auth).await,
+        Err(BridgeError::IdentityExists)
+    ));
+    assert!(late.recovery_key_id(&key).await.unwrap().is_some());
+}
+
 /// The identity is replaced by `reset_identity` then, before the app calls `finish_reset`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reset_without_authentication_goes_on_after_the_app_was_closed() {
