@@ -12,6 +12,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
+  /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+  /// For a type of the Matrix specification with content it should not have, it is what was before.
+  Future<String?> accountData({required String eventType});
+
+  /// The types of the account data every sync brings, until Dart stops listening. `account_data` has the new content
+  /// by then, unless it is not what a type of the Matrix specification should have, as after another device turned
+  /// recovery off: ask `fetch_account_data` when that matters.
+  Stream<String> accountDataChanges();
+
   /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
   Future<bool> cancel({required String roomId, required String transactionId});
 
@@ -30,6 +39,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// What the user was writing in a room, from the encrypted store; empty when that is nothing.
   Future<String> draft({required String roomId});
+
+  /// As `account_data`, as the homeserver has it now.
+  Future<String?> fetchAccountData({required String eventType});
 
   /// `auth` is the JSON answer to the homeserver's challenge. Returns the new recovery key.
   Future<String> finishReset({
@@ -70,6 +82,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String eventId,
   });
 
+  /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
+  /// private keys of the identity or of the key backup.
   Future<String> newRecoveryKey();
 
   /// A message a push announced, waiting a few seconds for its key if this device has none yet.
@@ -104,6 +118,11 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Verifies this device. It is `IdentityIncomplete` when the key is right but the homeserver has no keys of the
   /// identity for it: another device must verify this one then.
   Future<void> recover({required String recoveryKey});
+
+  /// The ID of the key of secret storage that this recovery key is, while it brings the identity of the account back;
+  /// none once another device replaced it, or when the homeserver has no private keys of the identity for it. Asks the
+  /// homeserver. A passphrase is a `MalformedRecoveryKey`.
+  Future<String?> recoveryKeyId({required String recoveryKey});
 
   Future<MatrixVerification> requestVerification();
 
@@ -149,6 +168,12 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Returns the event ID.
   Future<String> sendText({required String roomId, required String body});
+
+  /// Replaces one piece of account data with a JSON object. `account_data` has it after the next sync.
+  Future<void> setAccountData({
+    required String eventType,
+    required String content,
+  });
 
   /// Encrypted to-device messages from devices their owners signed, until Dart stops listening.
   Stream<MatrixToDevice> signedToDevice();

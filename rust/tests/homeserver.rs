@@ -457,8 +457,9 @@ async fn a_dropped_device_leaves_nothing_running() {
     shown.confirm().await.unwrap();
     scanned.done().await.unwrap();
     drop((incoming, new_flow, old_flow, shown, scanned));
-    // Still listening, and no device changes any more.
+    // Still listening, and nothing changes any more.
     let _changes = old.device_changes().await.unwrap();
+    let _data = old.account_data_changes();
 
     drop((old, new));
     eventually("both clients are gone", || async {
@@ -650,6 +651,13 @@ async fn a_device_without_the_private_keys_verifies_nobody_until_it_has_them() {
     })
     .await;
 
+    // A new recovery key would replace one that works with one that opens nothing.
+    assert!(matches!(
+        new.new_recovery_key().await,
+        Err(BridgeError::IdentityIncomplete)
+    ));
+    assert!(new.recovery_key_id(&key).await.unwrap().is_some());
+
     let third = server.device("an", "AN3").await;
     knows(&new, "AN3").await;
     let (_, mut incoming) = new.incoming_verifications();
@@ -663,6 +671,190 @@ async fn a_device_without_the_private_keys_verifies_nobody_until_it_has_them() {
     new.recover(&key).await.unwrap();
     request.accept().await.unwrap();
     flow.ready().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_data_reaches_the_other_devices() {
+    const TYPE: &str = "org.example.note";
+    let server = Homeserver::start().await;
+    let (first, second) = (
+        server.device("an", "AN1").await,
+        server.device("an", "AN2").await,
+    );
+    assert_eq!(first.account_data(TYPE).await.unwrap(), None);
+    assert_eq!(first.fetch_account_data(TYPE).await.unwrap(), None);
+
+    let mut changes = second.account_data_changes();
+    for text in ["one", "two"] {
+        let content = json!({ "text": text });
+        first.set_account_data(TYPE, &content).await.unwrap();
+        assert_eq!(
+            first.fetch_account_data(TYPE).await.unwrap(),
+            Some(content.clone())
+        );
+        let told = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while changes.recv().await.unwrap() != TYPE {}
+        });
+        told.await.unwrap();
+        assert_eq!(second.account_data(TYPE).await.unwrap(), Some(content));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_is_known_as_the_current_one_until_it_is_replaced() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (
+        server.device("an", "AN1").await,
+        server.device("binh", "BINH1").await,
+    );
+    // Also before there is an identity.
+    for not_a_key in ["", "no recovery key"] {
+        assert!(matches!(
+            an.recovery_key_id(not_a_key).await,
+            Err(BridgeError::MalformedRecoveryKey)
+        ));
+    }
+    let old = an.create_identity().await.unwrap();
+    let of_binh = binh.create_identity().await.unwrap();
+    let id = an.recovery_key_id(&old).await.unwrap().unwrap();
+    let default = "m.secret_storage.default_key";
+    assert_eq!(
+        an.fetch_account_data(default).await.unwrap(),
+        Some(json!({ "key": id }))
+    );
+    assert_eq!(an.recovery_key_id(&of_binh).await.unwrap(), None);
+    assert!(matches!(
+        an.recovery_key_id("no recovery key").await,
+        Err(BridgeError::MalformedRecoveryKey)
+    ));
+
+    let other = server.device("an", "AN2").await;
+    other.recover(&old).await.unwrap();
+    let new = other.new_recovery_key().await.unwrap();
+    assert_eq!(an.recovery_key_id(&old).await.unwrap(), None);
+    let new_id = an.recovery_key_id(&new).await.unwrap().unwrap();
+    assert_ne!(new_id, id);
+}
+
+/// The app notes by the ID that the user kept a key that works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_is_current_only_while_it_brings_the_identity_back() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    let key = an.create_identity().await.unwrap();
+    let id = an.recovery_key_id(&key).await.unwrap();
+    assert!(id.is_some());
+    for name in ["master", "self_signing", "user_signing"] {
+        let secret = format!("m.cross_signing.{name}");
+        let whole = an.fetch_account_data(&secret).await.unwrap().unwrap();
+        let of_key = &whole["encrypted"][id.as_deref().unwrap()];
+        let mut changed = of_key.clone();
+        changed["ciphertext"] = json!("AAAA");
+        for broken in [
+            json!({ "encrypted": {} }),
+            json!({ "encrypted": { "another": of_key } }),
+            json!({ "encrypted": { id.as_deref().unwrap(): changed } }),
+            json!({ "encrypted": { id.as_deref().unwrap(): "text" } }),
+            json!({}),
+        ] {
+            an.set_account_data(&secret, &broken).await.unwrap();
+            assert_eq!(an.recovery_key_id(&key).await.unwrap(), None, "{broken}");
+        }
+        an.set_account_data(&secret, &whole).await.unwrap();
+        assert_eq!(an.recovery_key_id(&key).await.unwrap(), id);
+    }
+
+    // The keys of an identity that is no longer the one of the account.
+    let mut old = Vec::new();
+    for name in ["master", "self_signing", "user_signing"] {
+        let secret = format!("m.cross_signing.{name}");
+        let content = an.fetch_account_data(&secret).await.unwrap().unwrap();
+        old.push((secret, content));
+    }
+    let default = "m.secret_storage.default_key";
+    let reset = an.reset_identity().await.unwrap();
+    let session = reset.auth_session().unwrap().unwrap();
+    an.finish_reset(
+        reset,
+        json!({ "type": JWT_LOGIN, "session": session, "token": token("an") }),
+    )
+    .await
+    .unwrap();
+    for (secret, content) in &old {
+        an.set_account_data(secret, content).await.unwrap();
+    }
+    an.set_account_data(default, &json!({ "key": id }))
+        .await
+        .unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap(), None);
+}
+
+/// Account data cannot be deleted, so clients leave an empty object, which is not what the type should have.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_is_not_current_once_the_secret_storage_is_emptied() {
+    const DEFAULT: &str = "m.secret_storage.default_key";
+    let server = Homeserver::start().await;
+    let (an, other) = (
+        server.device("an", "AN1").await,
+        server.device("an", "AN2").await,
+    );
+    let key = an.create_identity().await.unwrap();
+    let id = an.recovery_key_id(&key).await.unwrap().unwrap();
+    let of_key = format!("m.secret_storage.key.{id}");
+    let mut content = an.fetch_account_data(&of_key).await.unwrap().unwrap();
+
+    // Without these any key would seem to be the right one.
+    let whole = content.clone();
+    content.as_object_mut().unwrap().remove("mac");
+    an.set_account_data(&of_key, &content).await.unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap(), None);
+    an.set_account_data(&of_key, &json!({})).await.unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap(), None);
+    an.set_account_data(&of_key, &whole).await.unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap().as_ref(), Some(&id));
+
+    eventually("the other device has the key", || async {
+        other.account_data(DEFAULT).await.unwrap() == Some(json!({ "key": id }))
+    })
+    .await;
+    let mut changes = other.account_data_changes();
+    an.set_account_data(DEFAULT, &json!({})).await.unwrap();
+    assert_eq!(an.recovery_key_id(&key).await.unwrap(), None);
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while changes.recv().await.unwrap() != DEFAULT {}
+    })
+    .await
+    .expect("the change is told");
+    // Some homeservers tell of an empty object as of nothing.
+    let now = other.fetch_account_data(DEFAULT).await.unwrap();
+    assert!(now.is_none_or(|now| now == json!({})));
+
+    for content in [json!([]), json!("text"), json!(null)] {
+        let refused = an.set_account_data("org.example.note", &content).await;
+        assert!(refused.is_err());
+    }
+}
+
+/// Other clients let the user choose a passphrase beside the recovery key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passphrase_is_no_recovery_key() {
+    let server = Homeserver::start().await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let store = an.sdk().encryption().secret_storage();
+    let store = store
+        .create_secret_store()
+        .with_passphrase("mật khẩu của tôi")
+        .await
+        .unwrap();
+    let key = store.secret_storage_key();
+    assert!(an.recovery_key_id(&key).await.unwrap().is_some());
+    for not_a_key in ["mật khẩu của tôi", "another passphrase"] {
+        assert!(matches!(
+            an.recovery_key_id(not_a_key).await,
+            Err(BridgeError::MalformedRecoveryKey)
+        ));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -846,4 +1038,95 @@ async fn a_device_that_was_not_running_decrypts_the_message_a_push_announces() {
     };
     assert_eq!(event["content"]["body"], "thông báo");
     eprintln!("decrypted after {:?}", started.elapsed());
+}
+
+/// Whether another new device reads the history with this recovery key alone.
+async fn brings_back(
+    server: &Homeserver,
+    device_id: &str,
+    key: &str,
+    room: &matrix_bridge::matrix_sdk::ruma::RoomId,
+    event_id: &str,
+) {
+    let new = server.device("an", device_id).await;
+    new.recover(key).await.unwrap();
+    reads(&new, room, event_id, "lịch sử").await;
+    new.stop_sync().await;
+}
+
+/// `recover` gets the keys of the identity first, and may break off before that of the backup.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_without_the_key_of_the_backup_makes_no_recovery_key() {
+    const BACKUP_KEY: &str = "m.megolm_backup.v1";
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    let key = old.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&old, &binh).await;
+    let sent = old.send_text(&room, "lịch sử").await.unwrap();
+    let backups = old.sdk().encryption().backups();
+    backups.wait_for_steady_state().await.unwrap();
+    let secret = old.fetch_account_data(BACKUP_KEY).await.unwrap().unwrap();
+    // It does not answer the new device, which would ask it for what is missing.
+    old.stop_sync().await;
+
+    let new = server.device("an", "AN2").await;
+    let nothing = json!({});
+    let set = async |content| new.set_account_data(BACKUP_KEY, content).await.unwrap();
+    set(&nothing).await;
+    // It is verified all the same, so this may or may not be an error.
+    let _ = new.recover(&key).await;
+    assert_eq!(new.recovery_key_id(&key).await.unwrap(), None);
+    set(&secret).await;
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Verified);
+    let id = new.recovery_key_id(&key).await.unwrap();
+    assert!(id.is_some());
+    assert!(matches!(
+        new.new_recovery_key().await,
+        Err(BridgeError::IdentityIncomplete)
+    ));
+    assert_eq!(new.recovery_key_id(&key).await.unwrap(), id);
+    brings_back(&server, "AN3", &key, &room, &sent).await;
+
+    new.recover(&key).await.unwrap();
+    let key = new.new_recovery_key().await.unwrap();
+    assert!(new.recovery_key_id(&key).await.unwrap().is_some());
+    brings_back(&server, "AN4", &key, &room, &sent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_follows_the_backup_there_is() {
+    let server = Homeserver::start().await;
+    let first = server.device("an", "AN1").await;
+    let key = first.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&first, &binh).await;
+    let sent = first.send_text(&room, "lịch sử").await.unwrap();
+    let second = server.device("an", "AN2").await;
+    second.recover(&key).await.unwrap();
+    reads(&second, &room, &sent, "lịch sử").await;
+
+    // Another client replaced the backup, and the first device does not know it yet.
+    let backups = second.sdk().encryption().backups();
+    backups.disable_and_delete().await.unwrap();
+    backups.create().await.unwrap();
+    backups.wait_for_steady_state().await.unwrap();
+    assert_eq!(first.recovery_key_id(&key).await.unwrap(), None);
+    assert!(matches!(
+        first.new_recovery_key().await,
+        Err(BridgeError::IdentityIncomplete)
+    ));
+    let key = second.new_recovery_key().await.unwrap();
+    assert!(first.recovery_key_id(&key).await.unwrap().is_some());
+    brings_back(&server, "AN3", &key, &room, &sent).await;
+
+    // Or deleted it: what a device can read goes into a new one.
+    backups.disable_and_delete().await.unwrap();
+    first.stop_sync().await;
+    let key = first.new_recovery_key().await.unwrap();
+    assert!(first.recovery_key_id(&key).await.unwrap().is_some());
+    second.stop_sync().await;
+    brings_back(&server, "AN4", &key, &room, &sent).await;
 }

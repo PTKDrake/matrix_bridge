@@ -247,6 +247,8 @@ impl MatrixDevice {
         Ok(self.client().recover(&recovery_key).await?)
     }
 
+    /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
+    /// private keys of the identity or of the key backup.
     pub async fn new_recovery_key(&self) -> Answer<String> {
         Ok(self.client().new_recovery_key().await?)
     }
@@ -543,6 +545,49 @@ impl MatrixDevice {
                 }
             }
         });
+    }
+
+    /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+    /// For a type of the Matrix specification with content it should not have, it is what was before.
+    pub async fn account_data(&self, event_type: String) -> Answer<Option<String>> {
+        let content = self.client().account_data(&event_type).await?;
+        Ok(content.map(|content| content.to_string()))
+    }
+
+    /// As `account_data`, as the homeserver has it now.
+    pub async fn fetch_account_data(&self, event_type: String) -> Answer<Option<String>> {
+        let content = self.client().fetch_account_data(&event_type).await?;
+        Ok(content.map(|content| content.to_string()))
+    }
+
+    /// Replaces one piece of account data with a JSON object. `account_data` has it after the next sync.
+    pub async fn set_account_data(&self, event_type: String, content: String) -> Answer<()> {
+        let content = serde_json::from_str(&content).map_err(invalid)?;
+        Ok(self
+            .client()
+            .set_account_data(&event_type, &content)
+            .await?)
+    }
+
+    /// The types of the account data every sync brings, until Dart stops listening. `account_data` has the new content
+    /// by then, unless it is not what a type of the Matrix specification should have, as after another device turned
+    /// recovery off: ask `fetch_account_data` when that matters.
+    pub async fn account_data_changes(&self, sink: StreamSink<String>) {
+        let mut changes = self.client().account_data_changes();
+        self.runtime.spawn(async move {
+            while let Some(event_type) = changes.recv().await {
+                if sink.add(event_type).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The ID of the key of secret storage that this recovery key is, while it brings the identity of the account back;
+    /// none once another device replaced it, or when the homeserver has no private keys of the identity for it. Asks the
+    /// homeserver. A passphrase is a `MalformedRecoveryKey`.
+    pub async fn recovery_key_id(&self, recovery_key: String) -> Answer<Option<String>> {
+        Ok(self.client().recovery_key_id(&recovery_key).await?)
     }
 
     /// The devices of the account, as the homeserver lists them now.

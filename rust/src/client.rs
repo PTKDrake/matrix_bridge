@@ -17,10 +17,12 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedRoomId, RoomId, UserId,
         api::client::{
+            backup::get_latest_backup_info,
             filter::{FilterDefinition, RoomEventFilter, RoomFilter},
             keys::get_keys,
             uiaa::AuthData,
         },
+        api::error::ErrorKind,
         events::{
             room::message::RoomMessageEventContent, secret::request::SecretName,
             secret_storage::default_key::SecretStorageDefaultKeyEventContent,
@@ -30,7 +32,9 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::crypto::{
     CollectStrategy, DecryptionSettings, TrustRequirement, secret_storage::DecodeError,
+    store::CryptoStore, types::RoomKeyBackupInfo,
 };
+use matrix_sdk_sqlite::SqliteCryptoStore;
 use tokio::{
     sync::{broadcast, mpsc, watch},
     task::{JoinHandle, JoinSet},
@@ -468,15 +472,51 @@ impl BridgeClient {
         self.note_identity_finished(true).await
     }
 
-    /// Replaces the recovery key; the old one stops working.
+    /// Replaces the recovery key; the old one stops working. It is `IdentityIncomplete` while this device waits for the
+    /// private keys of the identity or of the key backup, or has that of a backup another device replaced: a recovery key
+    /// made without them would not bring the history back. An account without a backup gets one, with the keys this
+    /// device has.
     pub async fn new_recovery_key(&self) -> Result<String> {
         self.require_verified().await?;
-        self.client
-            .encryption()
-            .recovery()
-            .reset_key()
-            .await
-            .map_err(sdk)
+        if !self.holds_identity().await {
+            return Err(BridgeError::IdentityIncomplete);
+        }
+        let recovery = self.client.encryption().recovery();
+        if let Some(backup) = self.current_backup().await? {
+            // The SDK learns only at its next upload that another device replaced the backup.
+            let store = SqliteCryptoStore::open(&self.store_path, Some(&self.store_key));
+            let store = store.await.map_err(sdk)?;
+            let held = store.load_backup_keys().await.map_err(sdk)?;
+            if !held
+                .decryption_key
+                .is_some_and(|key| key.backup_key_matches(&backup))
+            {
+                return Err(BridgeError::IdentityIncomplete);
+            }
+        } else {
+            let backups = self.client.encryption().backups();
+            // Forgets which room keys the backup that is gone had.
+            match backups.disable().await {
+                Ok(()) | Err(matrix_sdk::Error::BackupNotEnabled) => {}
+                Err(error) => return Err(sdk(error)),
+            }
+            recovery.enable_backup().await.map_err(sdk)?;
+            backups.wait_for_steady_state().await.map_err(sdk)?;
+        }
+        recovery.reset_key().await.map_err(sdk)
+    }
+
+    /// The key backup the homeserver has for the account.
+    pub(crate) async fn current_backup(&self) -> Result<Option<RoomKeyBackupInfo>> {
+        let request = get_latest_backup_info::v3::Request::new();
+        match self.client.send(request).await {
+            Ok(backup) => {
+                let info = backup.algorithm.deserialize_as_unchecked();
+                info.map(Some).map_err(sdk)
+            }
+            Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(None),
+            Err(error) => Err(sdk(error)),
+        }
     }
 
     /// Starts replacing the identity of the account, which loses the history. The homeserver wants the user to
@@ -710,15 +750,21 @@ pub(crate) fn shown(event: &TimelineEvent) -> Result<Message> {
 
 fn recovery_error(error: RecoveryError) -> BridgeError {
     match error {
-        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(DecodeError::Mac(_))) => {
-            BridgeError::WrongRecoveryKey
+        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(error)) => {
+            decode_error(error)
         }
-        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(
-            DecodeError::Base58(_)
-            | DecodeError::KeyLength(..)
-            | DecodeError::Prefix(..)
-            | DecodeError::Parity(..),
-        )) => BridgeError::MalformedRecoveryKey,
+        error => sdk(error),
+    }
+}
+
+/// Why a text is not the recovery key of the account.
+pub(crate) fn decode_error(error: DecodeError) -> BridgeError {
+    match error {
+        DecodeError::Mac(_) => BridgeError::WrongRecoveryKey,
+        DecodeError::Base58(_)
+        | DecodeError::KeyLength(..)
+        | DecodeError::Prefix(..)
+        | DecodeError::Parity(..) => BridgeError::MalformedRecoveryKey,
         error => sdk(error),
     }
 }
