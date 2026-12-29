@@ -5647,6 +5647,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
     key: key,
   );
 
+  /// Verifies this device. It is `IdentityIncomplete` when the key is right but the homeserver has no keys of the
+  /// identity for it: another device must verify this one then.
   Future<void> recover({required String recoveryKey}) => RustLib.instance.api
       .crateApiMatrixDeviceRecover(that: this, recoveryKey: recoveryKey);
 
