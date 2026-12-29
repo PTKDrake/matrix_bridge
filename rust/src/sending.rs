@@ -26,8 +26,9 @@ use matrix_sdk::{
 use matrix_sdk_base::store::QueuedRequestKind;
 use serde_json::{Map, Value, json};
 use tokio::{
+    runtime::Handle,
     sync::{
-        Mutex,
+        Mutex, OwnedMutexGuard,
         broadcast::{Receiver, error::RecvError, error::TryRecvError},
         mpsc, watch,
     },
@@ -36,6 +37,7 @@ use tokio::{
 
 use crate::{
     BridgeClient, SyncState,
+    account_data::object,
     actions::soon,
     error::{BridgeError, Result, sdk},
     identities::changed_identities,
@@ -64,6 +66,32 @@ pub(crate) struct SendingGate {
 impl SendingGate {
     pub(crate) fn may_open(&self, room_id: &RoomId) -> bool {
         self.is_open && !self.held.contains(room_id)
+    }
+}
+
+/// Opens the queue of a room again when what is sent past it ends, also when it is dropped or panics.
+struct HeldQueue {
+    /// Taken only by `drop`.
+    alone: Option<OwnedMutexGuard<()>>,
+    room: Room,
+    gate: Arc<Mutex<SendingGate>>,
+    sync_state: watch::Receiver<SyncState>,
+    runtime: Handle,
+}
+
+impl Drop for HeldQueue {
+    fn drop(&mut self) {
+        let (alone, room) = (self.alone.take(), self.room.clone());
+        let (gate, sync_state) = (self.gate.clone(), self.sync_state.clone());
+        self.runtime.spawn(async move {
+            let mut gate = gate.lock().await;
+            gate.held.remove(room.room_id());
+            let is_online = *sync_state.borrow() == SyncState::Online;
+            // When this fails, `keep_sending` looks at the queue again.
+            let _ = update_queue(&room, is_online && gate.may_open(room.room_id())).await;
+            // Only now the next one may hold it.
+            drop(alone);
+        });
     }
 }
 
@@ -103,12 +131,10 @@ impl BridgeClient {
         if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
             return Err(BridgeError::NeverEncrypted);
         }
+        let content: Raw<AnyMessageLikeEventContent> = object(content)?;
         let gate = self.sending_gate.lock().await;
         let may_open = self.is_online() && gate.may_open(room_id);
         let room = self.writable_room(room_id, may_open).await?;
-        let content = Raw::new(content)
-            .map_err(sdk)?
-            .cast_unchecked::<AnyMessageLikeEventContent>();
         let handle = room
             .send_queue()
             .send_raw(content, event_type.to_owned())
@@ -252,8 +278,7 @@ impl BridgeClient {
 
     /// Runs `send`, which encrypts for a room, with nothing else encrypted for it meanwhile: the SDK panics when two
     /// messages are encrypted at once and the first one uses the room key up, and its queue never sends again then.
-    ///
-    /// Not to be dropped before it ends, as the queue stays closed.
+    /// It fails when the sync stopped before its turn came.
     pub(crate) async fn send_alone<T>(
         &self,
         room_id: &RoomId,
@@ -264,20 +289,22 @@ impl BridgeClient {
             let mut rooms = self.sending_alone.lock().expect("sending lock");
             rooms.entry(room_id.to_owned()).or_default().clone()
         };
-        let _alone = timeout_at(deadline, alone.lock()).await.map_err(sdk)?;
+        let alone = timeout_at(deadline, alone.lock_owned()).await;
+        let _held = HeldQueue {
+            alone: Some(alone.map_err(sdk)?),
+            room: self.room(room_id)?,
+            gate: self.sending_gate.clone(),
+            sync_state: self.sync_state(),
+            runtime: Handle::current(),
+        };
         let sent = timeout_at(deadline, async {
             self.hold_queue(room_id).await?;
+            if !self.knows_identities_now().await {
+                return Err(BridgeError::SyncTimeout);
+            }
             send.await
         });
-        let sent = sent.await.map_err(sdk).flatten();
-        let mut gate = self.sending_gate.lock().await;
-        gate.held.remove(room_id);
-        let may_open = self.is_online() && gate.may_open(room_id);
-        if let Ok(room) = self.room(room_id) {
-            // The message went, whatever becomes of the queue: `keep_sending` looks at it again.
-            let _ = update_queue(&room, may_open).await;
-        }
-        sent
+        sent.await.map_err(sdk).flatten()
     }
 
     /// Closes the queue of a room between two of its messages.

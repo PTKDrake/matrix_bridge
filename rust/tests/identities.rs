@@ -578,3 +578,34 @@ async fn nothing_goes_once_the_sync_was_stopped() {
     ));
     assert_eq!(*states.lock().unwrap(), [PendingState::Waiting]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waited_for_its_turn_does_not_go_once_the_sync_was_stopped() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device("an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room_id = encrypted_room(&an, &binh).await;
+    proxy.fail("/send/m.room.encrypted", Failure::Silence);
+    let now = async |body: &str| {
+        an.send_now(&room_id, "m.room.message", &text(body), body)
+            .await
+    };
+    let stop = async {
+        eventually("the first one is on its way", || async {
+            !proxy.failed.lock().unwrap().is_empty()
+        })
+        .await;
+        an.stop_sync().await;
+        let new = server.device_beside(&proxy, "binh", "BINH2").await;
+        reset(&new, "binh").await.unwrap();
+        proxy.heal();
+    };
+    let (_, second, third, ()) =
+        tokio::join!(now("một"), now("hai"), an.send_text(&room_id, "ba"), stop);
+    for late in [second, third] {
+        assert!(matches!(late, Err(BridgeError::SyncTimeout)), "{late:?}");
+    }
+}

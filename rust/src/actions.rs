@@ -16,7 +16,8 @@ use matrix_sdk::{
         },
         api::error::ErrorKind,
         events::{
-            MessageLikeEventType, RoomAccountDataEventType, StateEventType, TimelineEventType,
+            AnyMessageLikeEventContent, MessageLikeEventType, RoomAccountDataEventType,
+            StateEventType, TimelineEventType,
             reaction::ReactionEventContent,
             relation::{Annotation, RelationType},
         },
@@ -53,6 +54,7 @@ impl BridgeClient {
         if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
             return Err(BridgeError::NeverEncrypted);
         }
+        let content = object::<AnyMessageLikeEventContent>(content)?;
         self.knows_identities().await?;
         let sent = self
             .send_alone(room_id, async {
@@ -61,7 +63,7 @@ impl BridgeClient {
                     self.writable_room(room_id, gate.may_open(room_id)).await?
                 };
                 // The keys of the room may have to go to every device in it first.
-                room.send_raw(event_type, content.clone())
+                room.send_raw(event_type, content)
                     .with_transaction_id(<&TransactionId>::from(transaction_id))
                     .with_request_config(soon())
                     .await

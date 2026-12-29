@@ -679,11 +679,11 @@ impl BridgeClient {
         {
             return Err(BridgeError::RoomNotEncrypted);
         }
-        if !changed_identities(&room).await?.is_empty() {
-            return Err(BridgeError::IdentityChanged);
-        }
         let sent = self
             .send_alone(room_id, async {
+                if !changed_identities(&room).await?.is_empty() {
+                    return Err(BridgeError::IdentityChanged);
+                }
                 room.send(RoomMessageEventContent::text_plain(body))
                     .await
                     .map_err(sdk)
