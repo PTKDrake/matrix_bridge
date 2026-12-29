@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`, `tell`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -40,8 +40,12 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// The devices of the account, as the homeserver lists them now.
   Future<List<MatrixAccountDevice>> devices();
 
-  /// What the user was writing in a room, from the encrypted store; empty when that is nothing.
-  Future<String> draft({required String roomId});
+  /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps one of up to 20 MB for a
+  /// while.
+  Future<Uint8List> downloadEncrypted({required String file});
+
+  /// What the user was writing in a room, from the encrypted store; an empty text when that is nothing.
+  Future<MatrixDraft> draft({required String roomId});
 
   /// As `account_data`, as the homeserver has it now.
   Future<String?> fetchAccountData({required String eventType});
@@ -177,7 +181,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   Stream<MatrixRoomsUpdate> rooms({required MatrixRoomsRequest request});
 
   /// Keeps what the user is writing in a room; an empty text removes it.
-  Future<void> saveDraft({required String roomId, required String text});
+  Future<void> saveDraft({required String roomId, required MatrixDraft draft});
 
   /// Queues a message, its `content` as JSON, and returns its transaction ID. The timeline of the room tells what
   /// becomes of it. It needs no network, and waits in the store for it, also while the app is closed.
@@ -253,6 +257,10 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Tells the others that the user types, for 30 seconds: say it again before then while they do.
   Future<void> typing({required String roomId, required bool isTyping});
+
+  /// Encrypts a file and uploads it. Returns the `EncryptedFile` of Matrix as JSON, with its key: only an encrypted
+  /// message may carry it.
+  Future<String> uploadEncrypted({required List<int> data});
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixIdentityReset>>
@@ -346,6 +354,25 @@ class MatrixAccountDevice {
           isCurrent == other.isCurrent &&
           isVerified == other.isVerified &&
           lastSeenAt == other.lastSeenAt;
+}
+
+/// What the user is writing in a room. `html` has its formatting, as whom it mentions; the app writes and reads it.
+class MatrixDraft {
+  final String text;
+  final String? html;
+
+  const MatrixDraft({required this.text, this.html});
+
+  @override
+  int get hashCode => text.hashCode ^ html.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixDraft &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          html == other.html;
 }
 
 enum MatrixErrorKind {

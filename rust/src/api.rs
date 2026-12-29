@@ -11,9 +11,10 @@ use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use tokio::{runtime::Handle, sync::mpsc::UnboundedReceiver};
 
 use crate::{
-    AccountDevice, BridgeClient, BridgeError, ClientConfig, IdentityReset, IncomingVerification,
-    Message, PendingMessage, PendingState, QrFlow, RoomSummary, RoomsRequest, RoomsUpdate, Session,
-    SyncState, TimelineItem, TimelineUpdate, VerificationFlow, frb_generated::StreamSink,
+    AccountDevice, BridgeClient, BridgeError, ClientConfig, Draft, IdentityReset,
+    IncomingVerification, Message, PendingMessage, PendingState, QrFlow, RoomSummary, RoomsRequest,
+    RoomsUpdate, Session, SyncState, TimelineItem, TimelineUpdate, VerificationFlow,
+    frb_generated::StreamSink,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +127,13 @@ pub struct MatrixMessage {
     pub state: MatrixMessageState,
     /// The event in clear, as JSON, when it is readable.
     pub event: Option<String>,
+}
+
+/// What the user is writing in a room. `html` has its formatting, as whom it mentions; the app writes and reads it.
+#[derive(Debug, Clone)]
+pub struct MatrixDraft {
+    pub text: String,
+    pub html: Option<String>,
 }
 
 fn shown(message: Message) -> MatrixMessage {
@@ -327,16 +335,21 @@ impl MatrixDevice {
         Ok(self.client().typing(&room_id, is_typing).await?)
     }
 
-    /// What the user was writing in a room, from the encrypted store; empty when that is nothing.
-    pub async fn draft(&self, room_id: String) -> Answer<String> {
+    /// What the user was writing in a room, from the encrypted store; an empty text when that is nothing.
+    pub async fn draft(&self, room_id: String) -> Answer<MatrixDraft> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
-        Ok(self.client().draft(&room_id).await?)
+        let Draft { text, html } = self.client().draft(&room_id).await?;
+        Ok(MatrixDraft { text, html })
     }
 
     /// Keeps what the user is writing in a room; an empty text removes it.
-    pub async fn save_draft(&self, room_id: String, text: String) -> Answer<()> {
+    pub async fn save_draft(&self, room_id: String, draft: MatrixDraft) -> Answer<()> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
-        Ok(self.client().save_draft(&room_id, text).await?)
+        let MatrixDraft { text, html } = draft;
+        Ok(self
+            .client()
+            .save_draft(&room_id, Draft { text, html })
+            .await?)
     }
 
     /// Removes what the user was writing in every room.
@@ -578,6 +591,19 @@ impl MatrixDevice {
     /// homeserver. The store keeps it.
     pub async fn thumbnail(&self, url: String, size: u32) -> Answer<Vec<u8>> {
         Ok(self.client().thumbnail(&url, size).await?)
+    }
+
+    /// Encrypts a file and uploads it. Returns the `EncryptedFile` of Matrix as JSON, with its key: only an encrypted
+    /// message may carry it.
+    pub async fn upload_encrypted(&self, data: Vec<u8>) -> Answer<String> {
+        Ok(self.client().upload_encrypted(data).await?.to_string())
+    }
+
+    /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps one of up to 20 MB for a
+    /// while.
+    pub async fn download_encrypted(&self, file: String) -> Answer<Vec<u8>> {
+        let file = serde_json::from_str(&file).map_err(invalid)?;
+        Ok(self.client().download_encrypted(file).await?)
     }
 
     pub async fn mark_unread(&self, room_id: String) -> Answer<()> {

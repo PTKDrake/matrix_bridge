@@ -176,6 +176,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  MatrixDraft dco_decode_box_autoadd_matrix_draft(dynamic raw);
+
+  @protected
   MatrixLastMessage dco_decode_box_autoadd_matrix_last_message(dynamic raw);
 
   @protected
@@ -233,6 +236,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixAccountDevice dco_decode_matrix_account_device(dynamic raw);
+
+  @protected
+  MatrixDraft dco_decode_matrix_draft(dynamic raw);
 
   @protected
   MatrixErrorKind dco_decode_matrix_error_kind(dynamic raw);
@@ -473,6 +479,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  MatrixDraft sse_decode_box_autoadd_matrix_draft(SseDeserializer deserializer);
+
+  @protected
   MatrixLastMessage sse_decode_box_autoadd_matrix_last_message(
     SseDeserializer deserializer,
   );
@@ -556,6 +565,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixAccountDevice sse_decode_matrix_account_device(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MatrixDraft sse_decode_matrix_draft(SseDeserializer deserializer);
 
   @protected
   MatrixErrorKind sse_decode_matrix_error_kind(SseDeserializer deserializer);
@@ -851,6 +863,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_matrix_draft(
+    MatrixDraft self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_matrix_last_message(
     MatrixLastMessage self,
     SseSerializer serializer,
@@ -951,6 +969,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     MatrixAccountDevice self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_matrix_draft(MatrixDraft self, SseSerializer serializer);
 
   @protected
   void sse_encode_matrix_error_kind(
