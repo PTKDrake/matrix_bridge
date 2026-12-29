@@ -426,6 +426,7 @@ async fn a_dropped_device_leaves_nothing_running() {
     let (_, incoming) = old.incoming_verifications();
     let (new_flow, old_flow) = verification(&new, &old).await;
     let (code, shown) = new_flow.show_qr().await.unwrap();
+    old_flow.show_qr().await.unwrap();
     let scanned = old_flow.scan_qr(&code).await.unwrap();
     shown.scanned().await.unwrap();
     shown.confirm().await.unwrap();
@@ -463,6 +464,78 @@ async fn a_device_that_shows_a_code_can_scan_the_other_one_instead() {
     shown.confirm().await.unwrap();
     scanned.done().await.unwrap();
     holds_everything(&new).await;
+}
+
+/// The camera of a device gives a last picture after its own code was scanned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_that_comes_too_late_changes_nothing() {
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    old.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+
+    let (new_flow, old_flow) = verification(&new, &old).await;
+    let (late, _) = new_flow.show_qr().await.unwrap();
+    let (code, shown) = old_flow.show_qr().await.unwrap();
+    let scanned = new_flow.scan_qr(&code).await.unwrap();
+    let is_late = async || {
+        assert!(matches!(
+            old_flow.scan_qr(&late).await,
+            Err(BridgeError::InvalidQrCode)
+        ));
+    };
+    shown.scanned().await.unwrap();
+    is_late().await;
+    shown.confirm().await.unwrap();
+    is_late().await;
+    scanned.done().await.unwrap();
+    shown.done().await.unwrap();
+    is_late().await;
+    old_flow.ended().await.unwrap();
+    holds_everything(&new).await;
+}
+
+/// Neither would confirm the scan of the other, and both would wait until the verification is too old.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_devices_that_scan_each_other_at_once_start_again() {
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    old.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+
+    let (new_flow, old_flow) = verification(&new, &old).await;
+    let (code_of_new, _) = new_flow.show_qr().await.unwrap();
+    let (code_of_old, _) = old_flow.show_qr().await.unwrap();
+    // Without a sync neither is told of the scan of the other one before its own.
+    new.stop_sync().await;
+    old.stop_sync().await;
+    let by_new = new_flow.scan_qr(&code_of_old).await.unwrap();
+    let by_old = old_flow.scan_qr(&code_of_new).await.unwrap();
+    new.start_sync();
+    old.start_sync();
+    let ended = async {
+        tokio::join!(
+            by_new.done(),
+            by_old.done(),
+            new_flow.ended(),
+            old_flow.ended()
+        )
+    };
+    let (first, second, third, fourth) =
+        tokio::time::timeout(std::time::Duration::from_secs(20), ended)
+            .await
+            .expect("the verification ends");
+    for ended in [first, second, third, fourth] {
+        assert!(matches!(ended, Err(BridgeError::VerificationCancelled(_))));
+    }
+    assert_eq!(new.trust().await.unwrap(), DeviceTrust::Unverified);
+
+    let (new_flow, old_flow) = verification(&new, &old).await;
+    let (code, shown) = new_flow.show_qr().await.unwrap();
+    let scanned = old_flow.scan_qr(&code).await.unwrap();
+    shown.scanned().await.unwrap();
+    shown.confirm().await.unwrap();
+    scanned.done().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
