@@ -4,16 +4,21 @@ use std::time::Duration;
 
 use matrix_sdk::{
     config::RequestConfig,
-    deserialized_responses::TimelineEvent,
     ruma::{
         EventId, OwnedUserId, RoomId, TransactionId,
         api::client::{
             config::{get_room_account_data, set_room_account_data},
             message::send_message_event,
             redact::redact_event,
+            relations::get_relating_events_with_rel_type_and_event_type::v1 as relations,
         },
         api::error::ErrorKind,
-        events::{RoomAccountDataEventType, reaction::ReactionEventContent, relation::Annotation},
+        events::{
+            RoomAccountDataEventType, TimelineEventType,
+            reaction::ReactionEventContent,
+            relation::{Annotation, RelationType},
+        },
+        uint,
     },
 };
 use serde_json::Value;
@@ -22,7 +27,6 @@ use crate::{
     BridgeClient,
     account_data::object,
     error::{BridgeError, Result, sdk},
-    rooms::{cached, relation},
 };
 
 /// The user waits for the answer, so it comes soon, also when the network is gone.
@@ -58,7 +62,7 @@ impl BridgeClient {
         }
     }
 
-    /// The reaction of the user with `key`, when the device has it already.
+    /// The reaction of the user with `key`, as the homeserver has it: the device may not have heard of it yet.
     async fn own_reaction(
         &self,
         room_id: &RoomId,
@@ -66,20 +70,29 @@ impl BridgeClient {
         key: &str,
     ) -> Result<Option<String>> {
         let user_id = self.user_id()?;
-        let events = cached(&self.client, room_id)
-            .await?
-            .events()
-            .await
-            .map_err(sdk)?;
-        let found = events.iter().rev().find(|event| {
-            event.sender().as_ref() == Some(&user_id)
-                && relation(event).is_some_and(|other| {
-                    other["event_id"] == event_id.as_str() && other["key"] == key
-                })
-        });
-        Ok(found
-            .and_then(TimelineEvent::event_id)
-            .map(|event_id| event_id.to_string()))
+        let mut request = relations::Request::new(
+            room_id.to_owned(),
+            event_id.to_owned(),
+            RelationType::Annotation,
+            TimelineEventType::Reaction,
+        );
+        request.limit = Some(uint!(100));
+        loop {
+            let page = self.client.send(request.clone());
+            let page = page.with_request_config(soon()).await.map_err(sdk)?;
+            for event in page.chunk {
+                let event: Value = event.deserialize_as_unchecked().map_err(sdk)?;
+                if event["sender"] == user_id.as_str()
+                    && event["content"]["m.relates_to"]["key"] == key
+                {
+                    return Ok(event["event_id"].as_str().map(str::to_owned));
+                }
+            }
+            if page.next_batch.is_none() {
+                return Ok(None);
+            }
+            request.from = page.next_batch;
+        }
     }
 
     /// Takes an event of the user back, for everyone: a message, or a reaction. One already taken back stays so.
