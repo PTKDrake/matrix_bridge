@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
+use futures_util::{Stream, StreamExt};
 use matrix_sdk::{
     AuthSession, Client, SessionMeta, SessionTokens,
     authentication::matrix::MatrixSession,
@@ -33,8 +34,8 @@ use matrix_sdk_base::crypto::{
     CollectStrategy, DecryptionSettings, TrustRequirement, secret_storage::DecodeError,
 };
 use tokio::{
-    sync::{broadcast, watch},
-    task::JoinHandle,
+    sync::{broadcast, mpsc, watch},
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::{
@@ -99,7 +100,7 @@ pub enum SyncState {
 
 pub struct BridgeClient {
     pub(crate) client: Client,
-    incoming: Incoming,
+    incoming: Arc<Incoming>,
     /// The verification this device last asked for.
     pub(crate) asked: tokio::sync::Mutex<Option<VerificationRequest>>,
     pub(crate) signed: broadcast::Sender<crate::history::SignedToDevice>,
@@ -114,6 +115,8 @@ pub struct BridgeClient {
     pub(crate) sending_gate: Arc<tokio::sync::Mutex<()>>,
     sending: std::sync::Mutex<Option<JoinHandle<()>>>,
     secrets: std::sync::Mutex<Option<JoinHandle<()>>>,
+    /// What follows the SDK for a listener. Dropping it ends them: each holds the client of the SDK.
+    pub(crate) watching: std::sync::Mutex<JoinSet<()>>,
 }
 
 impl BridgeClient {
@@ -144,8 +147,8 @@ impl BridgeClient {
             .map_err(sdk)?;
         // The queue of a room sends only once `keep_sending` or `send` found nothing against it.
         client.send_queue().set_enabled(false).await;
-        let incoming = Incoming::new();
-        listen(&client, incoming.clone());
+        let incoming = Arc::new(Incoming::new());
+        listen(&client, Arc::downgrade(&incoming));
         let (signed, _) = broadcast::channel(64);
         crate::history::listen(&client, signed.clone());
 
@@ -163,6 +166,7 @@ impl BridgeClient {
             sending_gate: Arc::default(),
             sending: std::sync::Mutex::new(None),
             secrets: std::sync::Mutex::new(None),
+            watching: std::sync::Mutex::default(),
         })
     }
 
@@ -658,6 +662,31 @@ impl BridgeClient {
         broadcast::Receiver<IncomingVerification>,
     ) {
         self.incoming.listen()
+    }
+
+    /// Passes `changes` on until this client or the receiver is dropped. A stream of the SDK holds its client, so with
+    /// the stream itself a listener would keep the store open.
+    pub(crate) fn watch<T: Send + 'static>(
+        &self,
+        changes: impl Stream<Item = T> + Send + 'static,
+    ) -> mpsc::UnboundedReceiver<T> {
+        let mut changes = changes.boxed();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let mut watching = self.watching.lock().expect("watching lock");
+        while watching.try_join_next().is_some() {}
+        watching.spawn(async move {
+            loop {
+                let change = tokio::select! {
+                    change = changes.next() => change,
+                    () = sender.closed() => None,
+                };
+                let Some(change) = change else { return };
+                if sender.send(change).is_err() {
+                    return;
+                }
+            }
+        });
+        receiver
     }
 
     /// The client of the SDK, for what this library does not cover.

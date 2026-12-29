@@ -6,10 +6,9 @@ use std::{
     sync::{Arc, LazyLock, Weak},
 };
 
-use flutter_rust_bridge::frb;
-use futures_util::StreamExt;
+use flutter_rust_bridge::{for_generated::anyhow, frb};
 use matrix_sdk::ruma::{EventId, RoomId, UserId};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::mpsc::UnboundedReceiver};
 
 use crate::{
     AccountDevice, BridgeClient, BridgeError, ClientConfig, IdentityReset, IncomingVerification,
@@ -656,7 +655,7 @@ impl MatrixDevice {
     pub async fn account_data_changes(&self, sink: StreamSink<String>) {
         let mut changes = self.client().account_data_changes();
         self.runtime.spawn(async move {
-            while let Some(event_type) = changes.next().await {
+            while let Some(event_type) = changes.recv().await {
                 if sink.add(event_type).is_err() {
                     return;
                 }
@@ -677,36 +676,42 @@ impl MatrixDevice {
     }
 
     /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
-    /// listening. One that logged out is not told.
-    pub async fn device_changes(&self, sink: StreamSink<Vec<String>>) -> Answer<()> {
-        let mut changes = self.client().device_changes().await?;
+    /// listening. One that logged out is not told. Before `restore` the stream has only an error.
+    pub async fn device_changes(&self, sink: StreamSink<Vec<String>>) {
+        self.tell(self.client().device_changes().await, sink);
+    }
+
+    /// Passes the changes on until Dart stops listening, or the error for which there are none: one returned to Dart
+    /// would not reach who listens. The sink knows no other type of error.
+    fn tell(
+        &self,
+        changes: crate::Result<UnboundedReceiver<Vec<String>>>,
+        sink: StreamSink<Vec<String>>,
+    ) {
+        let mut changes = match changes {
+            Ok(changes) => changes,
+            Err(error) => {
+                let _ = sink.add_error(anyhow::Error::from(error));
+                return;
+            }
+        };
         self.runtime.spawn(async move {
-            while let Some(changed) = changes.next().await {
+            while let Some(changed) = changes.recv().await {
                 if sink.add(changed).is_err() {
                     return;
                 }
             }
         });
-        Ok(())
     }
 
     /// The members of a room whose chat identity is not the one this device knew, now and after every change, until Dart
-    /// stops listening. Nothing can be sent there while there is one.
-    pub async fn identity_changes(
-        &self,
-        room_id: String,
-        sink: StreamSink<Vec<String>>,
-    ) -> Answer<()> {
-        let room_id = RoomId::parse(room_id).map_err(invalid)?;
-        let mut changes = self.client().identity_changes(&room_id).await?;
-        self.runtime.spawn(async move {
-            while let Some(changed) = changes.next().await {
-                if sink.add(changed).is_err() {
-                    return;
-                }
-            }
-        });
-        Ok(())
+    /// stops listening. Nothing can be sent there while there is one. A room the device does not know has only an error.
+    pub async fn identity_changes(&self, room_id: String, sink: StreamSink<Vec<String>>) {
+        let changes = async {
+            let room_id = RoomId::parse(room_id).map_err(crate::error::sdk)?;
+            self.client().identity_changes(&room_id).await
+        };
+        self.tell(changes.await, sink);
     }
 
     /// Accepts the identity a person has now, for every room.
