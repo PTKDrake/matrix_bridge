@@ -5737,7 +5737,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   Future<List<MatrixAccountDevice>> devices() =>
       RustLib.instance.api.crateApiMatrixDeviceDevices(that: this);
 
-  /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps it.
+  /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps one of up to 20 MB for a
+  /// while.
   Future<Uint8List> downloadEncrypted({required String file}) => RustLib
       .instance
       .api

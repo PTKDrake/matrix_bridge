@@ -593,7 +593,8 @@ impl MatrixDevice {
         Ok(self.client().upload_encrypted(data).await?.to_string())
     }
 
-    /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps it.
+    /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps one of up to 20 MB for a
+    /// while.
     pub async fn download_encrypted(&self, file: String) -> Answer<Vec<u8>> {
         let file = serde_json::from_str(&file).map_err(invalid)?;
         Ok(self.client().download_encrypted(file).await?)

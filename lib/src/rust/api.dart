@@ -39,7 +39,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// The devices of the account, as the homeserver lists them now.
   Future<List<MatrixAccountDevice>> devices();
 
-  /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps it.
+  /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps one of up to 20 MB for a
+  /// while.
   Future<Uint8List> downloadEncrypted({required String file});
 
   /// What the user was writing in a room, from the encrypted store; an empty text when that is nothing.

@@ -601,3 +601,36 @@ async fn sending_at_once_beside_the_queue_survives_every_new_room_key() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_what_its_own_key_makes_of_it() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let picture = b"the picture of a link".to_vec();
+    let file = an.upload_encrypted(picture.clone()).await.unwrap();
+    // Whoever is in the room knows the address and the hash, and can send them with another key.
+    let mut forged = file.clone();
+    forged["key"]["k"] = json!("A".repeat(43));
+    let garbage = binh.download_encrypted(forged.clone()).await.unwrap();
+    assert_ne!(garbage, picture);
+    assert_eq!(
+        binh.download_encrypted(file.clone()).await.unwrap(),
+        picture
+    );
+    assert_eq!(binh.download_encrypted(forged).await.unwrap(), garbage);
+    assert_eq!(
+        binh.download_encrypted(file.clone()).await.unwrap(),
+        picture
+    );
+    let mut wrong = file.clone();
+    wrong["hashes"]["sha256"] = json!("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
+    assert!(binh.download_encrypted(wrong).await.is_err());
+    assert!(!an.upload_encrypted(Vec::new()).await.unwrap().is_null());
+
+    proxy.fail("/media/", Failure::Status("502 Bad Gateway"));
+    // Kept from before.
+    assert_eq!(binh.download_encrypted(file).await.unwrap(), picture);
+    let failed = tokio::time::timeout(Duration::from_secs(60), an.upload_encrypted(picture));
+    assert!(failed.await.expect("it gives up").is_err());
+}
