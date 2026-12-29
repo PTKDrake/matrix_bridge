@@ -13,6 +13,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
   /// The content of one piece of account data as JSON, as the last sync brought it. It needs no network.
+  /// For a type of the Matrix specification with content it should not have, it is what was before.
   Future<String?> accountData({required String eventType});
 
   /// The types of the account data every sync brings, until Dart stops listening; `account_data` has the new
