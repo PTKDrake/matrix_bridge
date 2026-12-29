@@ -696,6 +696,24 @@ async fn a_reaction_that_is_there_already_is_returned() {
     // As after an answer that was lost.
     let again = binh.react(&room_id, &message, "👍").await.unwrap();
     assert_eq!(first, again);
+
+    // Also before a sync brought it, and among those of others.
+    binh.stop_sync().await;
+    let other = binh.react(&room_id, &message, "❤️").await.unwrap();
+    an.react(&room_id, &message, "❤️").await.unwrap();
+    assert_eq!(binh.react(&room_id, &message, "❤️").await.unwrap(), other);
+    for number in 0..120 {
+        an.react(&room_id, &message, &format!("{number}"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(binh.react(&room_id, &message, "❤️").await.unwrap(), other);
+    // One that was taken back is not there.
+    let other = EventId::parse(other).unwrap();
+    binh.redact(&room_id, &other).await.unwrap();
+    let new = binh.react(&room_id, &message, "❤️").await.unwrap();
+    assert_ne!(new, other);
+    assert_eq!(binh.react(&room_id, &message, "❤️").await.unwrap(), new);
 }
 
 #[tokio::test(flavor = "multi_thread")]

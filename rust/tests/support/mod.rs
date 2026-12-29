@@ -312,6 +312,8 @@ pub enum Failure {
     Silence,
     /// The proxy answers this itself, with a body that is no JSON.
     Status(&'static str),
+    /// It passes, and a challenge is answered for this user: as a homeserver that asks for no authentication.
+    Authorize(&'static str),
 }
 
 #[allow(dead_code)] // As above.
@@ -373,6 +375,27 @@ async fn pass(
         failed.lock().unwrap().push(request);
         match failure {
             Failure::Break => return None,
+            Failure::Authorize(user) => {
+                let length = head.lines().find_map(|line| {
+                    let line = line.to_ascii_lowercase();
+                    line.strip_prefix("content-length:")?.trim().parse().ok()
+                });
+                while read.len() < end + 4 + length.unwrap_or(0) {
+                    client.read_buf(&mut read).await.ok()?;
+                }
+                let mut body: serde_json::Value = serde_json::from_slice(&read[end + 4..]).ok()?;
+                let mut answer = exchange(homeserver, &head, &body).await?;
+                // Past the size of the chunk it may come in.
+                let json = answer.find('{')?..=answer.rfind('}')?;
+                let challenge = serde_json::from_str::<serde_json::Value>(&answer[json]).ok()?;
+                if let Some(session) = challenge["session"].as_str() {
+                    body["auth"] =
+                        json!({ "type": JWT_LOGIN, "session": session, "token": token(user) });
+                    answer = exchange(homeserver, &head, &body).await?;
+                }
+                client.write_all(answer.as_bytes()).await.ok()?;
+                return None;
+            }
             Failure::Silence => std::future::pending().await,
             Failure::Status(status) => {
                 let answer = format!(
@@ -407,4 +430,24 @@ async fn pass(
         _ = tokio::io::copy(&mut from_server, &mut to_client) => {}
     }
     to_client.shutdown().await.ok()
+}
+
+/// Sends a request with another body and returns the whole answer.
+async fn exchange(homeserver: &str, head: &str, body: &serde_json::Value) -> Option<String> {
+    let body = body.to_string();
+    let length = format!("Content-Length: {}", body.len());
+    let head: Vec<_> = head
+        .lines()
+        .filter(|line| {
+            let line = line.to_ascii_lowercase();
+            !line.starts_with("connection:") && !line.starts_with("content-length:")
+        })
+        .chain(["Connection: close", &length])
+        .collect();
+    let mut server = TcpStream::connect(homeserver).await.ok()?;
+    let request = head.join("\r\n") + "\r\n\r\n" + body.as_str();
+    server.write_all(request.as_bytes()).await.ok()?;
+    let mut answer = String::new();
+    server.read_to_string(&mut answer).await.ok()?;
+    Some(answer)
 }
