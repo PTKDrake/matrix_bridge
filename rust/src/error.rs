@@ -20,8 +20,12 @@ pub enum BridgeError {
     PeerNotInRoom,
     #[error("no sync brought what was waited for")]
     SyncTimeout,
-    #[error("the client already runs another session")]
+    #[error("the client runs another session")]
     OtherSession,
+    #[error(
+        "a member of the room replaced their chat identity, and the user did not accept the new one"
+    )]
+    IdentityChanged,
     #[error("this device has not joined the room")]
     NotJoined,
     #[error("the room keys are malformed, or not all of the room")]

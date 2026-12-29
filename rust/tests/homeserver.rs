@@ -447,6 +447,9 @@ async fn a_dropped_device_leaves_nothing_running() {
     old.create_identity().await.unwrap();
     let new = server.device("an", "AN2").await;
     let sdk = [&old, &new].map(|device| device.sdk().downgrade());
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&old, &binh).await;
 
     let (_, incoming) = old.incoming_verifications();
     let (new_flow, old_flow) = verification(&new, &old).await;
@@ -460,6 +463,7 @@ async fn a_dropped_device_leaves_nothing_running() {
     // Still listening, and nothing changes any more.
     let _changes = old.device_changes().await.unwrap();
     let _data = old.account_data_changes();
+    let _identities = old.identity_changes(&room).await.unwrap();
 
     drop((old, new));
     eventually("both clients are gone", || async {

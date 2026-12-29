@@ -9,9 +9,8 @@ use matrix_sdk::{
         DeviceLinkProblem, TimelineEvent, TimelineEventKind, VerificationLevel, VerificationState,
     },
     encryption::{
-        BackupDownloadStrategy, CrossSigningResetAuthType, EncryptionSettings,
-        recovery::{IdentityResetHandle, RecoveryError},
-        secret_storage::SecretStorageError,
+        BackupDownloadStrategy, CrossSigningResetAuthType, CrossSigningResetHandle,
+        EncryptionSettings, recovery::RecoveryError, secret_storage::SecretStorageError,
         verification::VerificationRequest,
     },
     ruma::{
@@ -24,9 +23,11 @@ use matrix_sdk::{
         },
         api::error::ErrorKind,
         events::{
-            room::message::RoomMessageEventContent, secret::request::SecretName,
+            GlobalAccountDataEventType, room::message::RoomMessageEventContent,
+            secret::request::SecretName,
             secret_storage::default_key::SecretStorageDefaultKeyEventContent,
         },
+        serde::Raw,
         uint,
     },
 };
@@ -43,6 +44,7 @@ use tokio::{
 use crate::{
     devices::keep_asking_for_secrets,
     error::{BridgeError, Result, sdk},
+    identities::changed_identities,
     sending::keep_sending,
     verification::{Incoming, IncomingVerification, listen},
 };
@@ -96,6 +98,8 @@ pub enum SyncState {
     Online,
     /// The last sync failed; it is tried again.
     Offline,
+    /// The homeserver does not know this device any more: it was signed out. Nothing syncs again.
+    SignedOut,
 }
 
 pub struct BridgeClient {
@@ -111,6 +115,11 @@ pub struct BridgeClient {
     sync_state: watch::Sender<SyncState>,
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
     pub(crate) timelines: std::sync::Mutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
+    /// Held while a message is queued, and while the queues are opened or closed. Tells whether they may be open: whether
+    /// the device is online and knows who replaced their identity meanwhile.
+    pub(crate) sending_gate: Arc<tokio::sync::Mutex<bool>>,
+    /// Held while the identity or its recovery key is replaced.
+    changing_identity: tokio::sync::Mutex<()>,
     sending: std::sync::Mutex<Option<JoinHandle<()>>>,
     secrets: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// What follows the SDK for a listener. Dropping it ends them: each holds the client of the SDK.
@@ -143,6 +152,8 @@ impl BridgeClient {
             .build()
             .await
             .map_err(sdk)?;
+        // The queue of a room sends only once `keep_sending` or `send` found nothing against it.
+        client.send_queue().set_enabled(false).await;
         let incoming = Arc::new(Incoming::new());
         listen(&client, Arc::downgrade(&incoming));
         let (signed, _) = broadcast::channel(64);
@@ -159,6 +170,8 @@ impl BridgeClient {
             sync_state: watch::Sender::new(SyncState::Waiting),
             rooms: std::sync::Mutex::new(None),
             timelines: std::sync::Mutex::default(),
+            sending_gate: Arc::default(),
+            changing_identity: tokio::sync::Mutex::default(),
             sending: std::sync::Mutex::new(None),
             secrets: std::sync::Mutex::new(None),
             watching: std::sync::Mutex::default(),
@@ -193,6 +206,7 @@ impl BridgeClient {
             .map_err(sdk)?;
         *self.sending.lock().expect("sending lock") = Some(tokio::spawn(keep_sending(
             self.client.clone(),
+            self.sending_gate.clone(),
             self.sync_state(),
         )));
         *self.secrets.lock().expect("secrets lock") = Some(tokio::spawn(keep_asking_for_secrets(
@@ -220,15 +234,24 @@ impl BridgeClient {
                 // device is online, and that it has caught up.
                 let wait = match *state.borrow() {
                     SyncState::Online => Duration::from_secs(25),
-                    SyncState::Waiting | SyncState::Offline => Duration::ZERO,
+                    _ => Duration::ZERO,
                 };
                 match client.sync_once(settings.clone().timeout(wait)).await {
                     Ok(_) => {
-                        state.send_replace(SyncState::Online);
+                        become_state(&state, SyncState::Online);
                         delay = Duration::from_millis(500);
                     }
+                    Err(error)
+                        if matches!(
+                            error.client_api_error_kind(),
+                            Some(ErrorKind::UnknownToken { .. })
+                        ) =>
+                    {
+                        state.send_replace(SyncState::SignedOut);
+                        return;
+                    }
                     Err(_) => {
-                        state.send_replace(SyncState::Offline);
+                        become_state(&state, SyncState::Offline);
                         tokio::time::sleep(delay).await;
                         delay = (delay * 2).min(Duration::from_secs(30));
                     }
@@ -241,11 +264,18 @@ impl BridgeClient {
     pub async fn stop_sync(&self) -> bool {
         let task = self.sync.lock().expect("sync lock").take();
         let Some(task) = task else { return false };
-        let syncing = !task.is_finished();
+        let was_syncing = !task.is_finished();
         task.abort();
         let _ = task.await;
-        self.sync_state.send_replace(SyncState::Waiting);
-        syncing
+        // A device that was signed out stays so, and its sync has just ended if it was still there.
+        let is_signed_out = !self.sync_state.send_if_modified(|state| {
+            let changes = *state != SyncState::SignedOut;
+            if changes {
+                *state = SyncState::Waiting;
+            }
+            changes
+        });
+        was_syncing && !is_signed_out
     }
 
     pub fn sync_state(&self) -> watch::Receiver<SyncState> {
@@ -254,9 +284,13 @@ impl BridgeClient {
 
     /// Runs `change`, which replaces the identity, with no sync beside it. A sync that asked for the keys of the
     /// account before the change and hears back after it would make the SDK drop the new private keys.
+    ///
+    /// One after the other: each goes by what it finds first.
     async fn without_sync<T>(&self, change: impl Future<Output = Result<T>>) -> Result<T> {
+        let _changing = self.changing_identity.lock().await;
         let syncing = self.stop_sync().await;
-        let result = change.await;
+        // Boxed, as the futures of the SDK in it are large for the stack of a thread.
+        let result = Box::pin(change).await;
         if syncing {
             self.start_sync();
         }
@@ -289,30 +323,62 @@ impl BridgeClient {
         })
     }
 
-    /// Whether this device holds the private keys of the identity while the account has no secret storage. The default
-    /// key of secret storage is the last thing `create_identity` writes, and only the device that creates an identity
-    /// has its keys before that.
+    /// Whether this device holds the private keys of the identity while it noted that it did not finish it, or while the
+    /// account has no secret storage. The default key of secret storage is the last thing `create_identity` writes, and
+    /// only the device that creates an identity has its keys before that.
     async fn is_identity_unfinished(&self) -> Result<bool> {
         if !self.holds_identity().await {
             // Whatever this device began, another identity took its place.
             self.forget_identity_finished().await?;
             return Ok(false);
         }
+        // After a reset, the secret storage of the identity before is still there for a moment.
+        let note = self
+            .client
+            .state_store()
+            .get_custom_value(IDENTITY_FINISHED)
+            .await
+            .map_err(sdk)?;
+        let is_replacing = note.as_deref().is_some_and(|note| note != [1]);
+        if is_replacing && !self.is_identity_of(note.as_deref()).await? {
+            return Ok(true);
+        }
         let secret_storage = self.client.encryption().secret_storage();
         if !secret_storage.is_enabled().await.map_err(sdk)? {
             return Ok(true);
         }
-        self.note_identity_finished(true).await?;
+        // The note of a reset is only for that to remove: it may be waiting for the homeserver.
+        if !is_replacing {
+            self.note_identity_finished(true).await?;
+        }
         Ok(false)
     }
 
-    /// To be called with `false` before the identity is made or replaced.
+    /// Whether the note of `replace_identity` is of the identity the account still has.
+    async fn is_identity_of(&self, note: Option<&[u8]>) -> Result<bool> {
+        let known = self.known_identity().await?;
+        Ok(known.is_some_and(|known| {
+            note.and_then(|note| note.strip_prefix(&[0])) == Some(known.as_bytes())
+        }))
+    }
+
+    /// To be called with `false` before the identity is made.
     async fn note_identity_finished(&self, is_finished: bool) -> Result<()> {
         let store = self.client.state_store();
         store
             .set_custom_value_no_read(IDENTITY_FINISHED, vec![is_finished.into()])
             .await
             .map_err(sdk)
+    }
+
+    /// The public key of the identity of the account, as the store knows it.
+    async fn known_identity(&self) -> Result<Option<String>> {
+        let user_id = self.client.user_id().ok_or(BridgeError::NotVerified)?;
+        let identity = self.client.encryption().get_user_identity(user_id).await;
+        Ok(identity.map_err(sdk)?.and_then(|identity| {
+            let key = identity.master_key().get_first_key()?;
+            Some(key.to_base64())
+        }))
     }
 
     async fn forget_identity_finished(&self) -> Result<()> {
@@ -342,7 +408,9 @@ impl BridgeClient {
             .await
             .map_err(sdk)?;
         let is_finished = match finished {
-            Some(finished) => finished == [1],
+            Some(finished) => {
+                finished == [1] || self.is_identity_of(Some(finished.as_slice())).await?
+            }
             None => self
                 .client
                 .account()
@@ -372,12 +440,17 @@ impl BridgeClient {
                 return Err(BridgeError::IdentityExists);
             }
             self.publish_identity().await?;
-            // Nobody has the key of a backup this device does not use: the secret storage to keep it never came.
-            let backups = self.client.encryption().backups();
-            if !backups.are_enabled().await
-                && backups.fetch_exists_on_server().await.map_err(sdk)?
+            // Nobody has the key of a backup this device does not use: the secret storage to keep it never came. With
+            // a secret storage, an identity was replaced, and its backup goes with it.
+            let encryption = self.client.encryption();
+            if !encryption.backups().are_enabled().await
+                || encryption
+                    .secret_storage()
+                    .is_enabled()
+                    .await
+                    .map_err(sdk)?
             {
-                backups.disable_and_delete().await.map_err(sdk)?;
+                self.drop_recovery().await?;
             }
             self.enable_recovery().await
         })
@@ -418,6 +491,24 @@ impl BridgeClient {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Deletes the key backup and gives up the secret storage. The room keys this device has go into the next backup.
+    async fn drop_recovery(&self) -> Result<()> {
+        let backups = self.client.encryption().backups();
+        if backups.fetch_exists_on_server().await.map_err(sdk)? {
+            backups.disable_and_delete().await.map_err(sdk)?;
+        }
+        // Account data cannot be deleted; without a key it stands for none.
+        let none = Raw::new(&serde_json::json!({}))
+            .map_err(sdk)?
+            .cast_unchecked();
+        self.client
+            .account()
+            .set_account_data_raw(GlobalAccountDataEventType::SecretStorageDefaultKey, none)
+            .await
+            .map_err(sdk)?;
+        Ok(())
     }
 
     /// Makes a recovery key and checks that it opens the identity: a key that does not would lose the history
@@ -477,6 +568,7 @@ impl BridgeClient {
     /// made without them would not bring the history back. An account without a backup gets one, with the keys this
     /// device has.
     pub async fn new_recovery_key(&self) -> Result<String> {
+        let _changing = self.changing_identity.lock().await;
         self.require_verified().await?;
         if !self.holds_identity().await {
             return Err(BridgeError::IdentityIncomplete);
@@ -519,39 +611,101 @@ impl BridgeClient {
         }
     }
 
-    /// Starts replacing the identity of the account, which loses the history. The homeserver wants the user to
-    /// authenticate: answer `IdentityReset::auth_session` with `finish_reset`.
+    /// Starts replacing the identity of the account, for a user who lost every way to open it: whatever of the history
+    /// this device cannot read is lost. The homeserver wants the user to authenticate: answer
+    /// `IdentityReset::auth_session` with `finish_reset`. Until then nothing has changed, unless it asks for nothing: then
+    /// the identity is replaced already, and `finish_reset` or, after the app was closed, `create_identity` goes on.
     pub async fn reset_identity(&self) -> Result<IdentityReset> {
         self.without_sync(async {
-            self.trust().await?;
-            self.note_identity_finished(false).await?;
-            let handle = self
-                .client
-                .encryption()
-                .recovery()
-                .reset_identity()
-                .await
-                .map_err(sdk)?;
-            Ok(IdentityReset { handle })
+            let trust = self.trust().await?;
+            let mut handle = None;
+            self.replace_identity(async {
+                let encryption = self.client.encryption();
+                handle = encryption.reset_cross_signing().await.map_err(sdk)?;
+                // Without a challenge the homeserver took the new identity already.
+                Ok(handle.is_none())
+            })
+            .await?;
+            // A replaced one is not finished.
+            let trust = handle.as_ref().map_or(DeviceTrust::NoIdentity, |_| trust);
+            Ok(IdentityReset {
+                handle,
+                of: self.incoming.clone(),
+                since: (trust, self.known_identity().await?),
+            })
         })
         .await
     }
 
-    /// Answers the challenge with `auth` (its `type`, `session` and the fields of that type), then makes a new
-    /// recovery key.
+    /// Answers the challenge with `auth` (its `type`, `session` and the fields of that type), then replaces the backup
+    /// and makes a new recovery key.
+    ///
+    /// It is `IdentityExists`, and changes nothing, when the identity was replaced or finished, or this device verified,
+    /// since the reset began.
+    ///
+    /// When the homeserver refuses, everything is as before. After an error later on, `trust` is `NoIdentity` and
+    /// `create_identity` goes on. When only the answer of the homeserver is lost, nobody has the new identity: `trust` is
+    /// `Unverified`, and it takes another reset.
     pub async fn finish_reset(
         &self,
         reset: IdentityReset,
         auth: serde_json::Value,
     ) -> Result<String> {
+        if !Arc::ptr_eq(&self.incoming, &reset.of) {
+            return Err(BridgeError::OtherSession);
+        }
         self.without_sync(async {
+            let trust = self.trust().await?;
+            if reset.since != (trust, self.known_identity().await?) {
+                return Err(BridgeError::IdentityExists);
+            }
             if let Some(handle) = &reset.handle {
                 let auth: AuthData = serde_json::from_value(auth).map_err(sdk)?;
-                handle.reset(auth).await.map_err(sdk)?;
+                self.replace_identity(async {
+                    handle.auth(auth).await.map_err(sdk)?;
+                    Ok(true)
+                })
+                .await?;
+                // Another device may have replaced the new one at once: its recovery key has to go on working.
+                if self.trust().await? != DeviceTrust::NoIdentity {
+                    return Err(BridgeError::IdentityExists);
+                }
             }
+            self.drop_recovery().await?;
             self.enable_recovery().await
         })
         .await
+    }
+
+    /// Runs `replace`, which tells whether it replaced the identity, with a note that it is not finished. The note comes
+    /// first and has the identity of before: the app may be closed at any moment, and only another identity afterwards
+    /// tells that the homeserver took it.
+    async fn replace_identity(&self, replace: impl Future<Output = Result<bool>>) -> Result<()> {
+        let store = self.client.state_store();
+        let note = store.get_custom_value(IDENTITY_FINISHED).await;
+        let note = note.map_err(sdk)?;
+        let before = self.known_identity().await?;
+        // One that was not finished before stays so, whatever comes of this.
+        if note.as_deref() != Some(&[0]) {
+            let mut unfinished = vec![0];
+            unfinished.extend(before.iter().flat_map(|key| key.bytes()));
+            store
+                .set_custom_value_no_read(IDENTITY_FINISHED, unfinished)
+                .await
+                .map_err(sdk)?;
+        }
+        let replaced = replace.await;
+        // An error may come after the homeserver took the identity, which this device has then.
+        if !matches!(replaced, Ok(true)) && self.known_identity().await? == before {
+            match note {
+                Some(note) => store
+                    .set_custom_value_no_read(IDENTITY_FINISHED, note)
+                    .await
+                    .map_err(sdk)?,
+                None => self.forget_identity_finished().await?,
+            }
+        }
+        replaced.map(|_| ())
     }
 
     pub async fn require_verified(&self) -> Result<()> {
@@ -561,8 +715,10 @@ impl BridgeClient {
         }
     }
 
-    /// Sends a text message; never in clear, and never from a device that is not verified.
+    /// Sends a text message; never in clear, never from a device that is not verified, and never to someone who replaced
+    /// their identity. Fails when the device is not online: only a sync tells who did.
     pub async fn send_text(&self, room_id: &RoomId, body: &str) -> Result<String> {
+        self.knows_identities().await?;
         self.require_verified().await?;
         let room = self
             .client
@@ -575,6 +731,13 @@ impl BridgeClient {
             .is_encrypted()
         {
             return Err(BridgeError::RoomNotEncrypted);
+        }
+        if !changed_identities(&room).await?.is_empty() {
+            return Err(BridgeError::IdentityChanged);
+        }
+        // The sync may have stopped meanwhile.
+        if !self.knows_identities_now().await {
+            return Err(BridgeError::SyncTimeout);
         }
         let sent = room
             .send(RoomMessageEventContent::text_plain(body))
@@ -691,6 +854,11 @@ impl Drop for BridgeClient {
     }
 }
 
+/// Tells of a state only when it is another one, so who follows it knows that something was missed in between.
+fn become_state(state: &watch::Sender<SyncState>, new: SyncState) {
+    state.send_if_modified(|state| std::mem::replace(state, new) != new);
+}
+
 /// Whether this device has all private keys of the identity of its account.
 pub(crate) async fn holds_identity(client: &Client) -> bool {
     client
@@ -701,13 +869,17 @@ pub(crate) async fn holds_identity(client: &Client) -> bool {
 }
 
 pub struct IdentityReset {
-    handle: Option<IdentityResetHandle>,
+    handle: Option<CrossSigningResetHandle>,
+    /// Of the client that began it: the only one that has the new private keys.
+    of: Arc<Incoming>,
+    /// What this device was and which identity the account had when it began.
+    since: (DeviceTrust, Option<String>),
 }
 
 impl IdentityReset {
     /// The session of the homeserver's challenge; none when it asks for nothing.
     pub fn auth_session(&self) -> Result<Option<String>> {
-        match self.handle.as_ref().map(IdentityResetHandle::auth_type) {
+        match self.handle.as_ref().map(CrossSigningResetHandle::auth_type) {
             None => Ok(None),
             Some(CrossSigningResetAuthType::Uiaa(info)) => Ok(Some(info.session().to_owned())),
             Some(_) => Err(BridgeError::UnsupportedAuth),
