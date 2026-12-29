@@ -1,6 +1,5 @@
 mod support;
 
-use futures_util::StreamExt;
 use matrix_bridge::{
     BridgeClient, BridgeError, DeviceTrust, IncomingVerification, Message, VerificationFlow,
     matrix_sdk::ruma::EventId,
@@ -341,6 +340,105 @@ async fn a_code_works_only_for_its_verification() {
     holds_everything(&new).await;
 }
 
+/// A camera reads the same code in one frame after another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_can_be_scanned_again() {
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    old.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+    let (new_flow, old_flow) = verification(&new, &old).await;
+    let (code, shown) = new_flow.show_qr().await.unwrap();
+
+    let (first, second) = tokio::join!(old_flow.scan_qr(&code), old_flow.scan_qr(&code));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    // One of its own now would take the place of the scan.
+    assert!(matches!(
+        old_flow.show_qr().await,
+        Err(BridgeError::VerificationCancelled(_))
+    ));
+    shown.scanned().await.unwrap();
+    let third = old_flow.scan_qr(&code).await.unwrap();
+    shown.confirm().await.unwrap();
+    for scanned in [first, second, third] {
+        tokio::time::timeout(std::time::Duration::from_secs(20), scanned.done())
+            .await
+            .expect("every scan ends")
+            .unwrap();
+    }
+}
+
+/// Two parts of an app are told of one request, and both accept it and show its code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_accepted_twice_has_one_code() {
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    old.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+    knows(&old, "AN2").await;
+    let (_, mut incoming) = old.incoming_verifications();
+    let new_flow = new.request_verification().await.unwrap();
+    let early = request_of(&mut incoming).await;
+    let late = old.incoming_verifications().0.unwrap();
+
+    let (by_early, by_late) = tokio::join!(early.accept(), late.accept());
+    let (by_early, by_late) = (by_early.unwrap(), by_late.unwrap());
+    new_flow.ready().await.unwrap();
+    let (first, second) = tokio::join!(by_early.show_qr(), by_late.show_qr());
+    let ((first, shown), (second, also_shown)) = (first.unwrap(), second.unwrap());
+    assert_eq!(first, second);
+
+    let scanned = new_flow.scan_qr(&first).await.unwrap();
+    also_shown.scanned().await.unwrap();
+    shown.confirm().await.unwrap();
+    scanned.done().await.unwrap();
+    also_shown.done().await.unwrap();
+    by_late.ended().await.unwrap();
+
+    // One that was declined cannot be accepted any more.
+    let third = server.device("an", "AN3").await;
+    knows(&old, "AN3").await;
+    third.request_verification().await.unwrap();
+    let request = request_of(&mut incoming).await;
+    request.decline().await.unwrap();
+    assert!(matches!(
+        request.accept().await,
+        Err(BridgeError::VerificationCancelled(_))
+    ));
+}
+
+/// The stores close with the client of the SDK, so nothing but a device in use may hold it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_device_leaves_nothing_running() {
+    let server = Homeserver::start().await;
+    let old = server.device("an", "AN1").await;
+    old.create_identity().await.unwrap();
+    let new = server.device("an", "AN2").await;
+    let sdk = [&old, &new].map(|device| device.sdk().downgrade());
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let room = encrypted_room(&old, &binh).await;
+
+    let (_, incoming) = old.incoming_verifications();
+    let (new_flow, old_flow) = verification(&new, &old).await;
+    let (code, shown) = new_flow.show_qr().await.unwrap();
+    let scanned = old_flow.scan_qr(&code).await.unwrap();
+    shown.scanned().await.unwrap();
+    shown.confirm().await.unwrap();
+    scanned.done().await.unwrap();
+    drop((incoming, new_flow, old_flow, shown, scanned));
+    // Still listening, and nothing changes any more.
+    let _changes = old.device_changes().await.unwrap();
+    let _data = old.account_data_changes();
+    let _identities = old.identity_changes(&room).await.unwrap();
+
+    drop((old, new));
+    eventually("both clients are gone", || async {
+        sdk.iter().all(|client| client.strong_count() == 0)
+    })
+    .await;
+}
+
 /// Both show a code, and one of them scans the other's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_shows_a_code_can_scan_the_other_one_instead() {
@@ -482,7 +580,7 @@ async fn account_data_reaches_the_other_devices() {
             Some(content.clone())
         );
         let told = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            while changes.next().await.unwrap() != TYPE {}
+            while changes.recv().await.unwrap() != TYPE {}
         });
         told.await.unwrap();
         assert_eq!(second.account_data(TYPE).await.unwrap(), Some(content));
@@ -523,12 +621,12 @@ async fn the_devices_of_the_account() {
     let server = Homeserver::start().await;
     let old = server.device("an", "AN1").await;
     let key = old.create_identity().await.unwrap();
-    let mut changes = std::pin::pin!(old.device_changes().await.unwrap());
+    let mut changes = old.device_changes().await.unwrap();
     server.device("binh", "BINH1").await;
     let new = server.device("an", "AN2").await;
     let mut told = async |device: &str| {
         tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            while !changes.next().await.unwrap().iter().any(|id| id == device) {}
+            while !changes.recv().await.unwrap().iter().any(|id| id == device) {}
         })
         .await
         .expect("the change is told");

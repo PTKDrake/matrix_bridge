@@ -723,7 +723,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           },
           codec: SseCodec(
             decodeSuccessData: sse_decode_unit,
-            decodeErrorData: sse_decode_matrix_exception,
+            decodeErrorData: null,
           ),
           constMeta: kCrateApiMatrixDeviceDeviceChangesConstMeta,
           argValues: [that, sink],
@@ -998,7 +998,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           },
           codec: SseCodec(
             decodeSuccessData: sse_decode_unit,
-            decodeErrorData: sse_decode_matrix_exception,
+            decodeErrorData: null,
           ),
           constMeta: kCrateApiMatrixDeviceIdentityChangesConstMeta,
           argValues: [that, roomId, sink],
@@ -5728,7 +5728,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
       RustLib.instance.api.crateApiMatrixDeviceCreateIdentity(that: this);
 
   /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
-  /// listening. One that logged out is not told.
+  /// listening. One that logged out is not told. Before `restore` the stream has only an error.
   Stream<List<String>> deviceChanges() =>
       RustLib.instance.api.crateApiMatrixDeviceDeviceChanges(that: this);
 
@@ -5774,7 +5774,7 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   );
 
   /// The members of a room whose chat identity is not the one this device knew, now and after every change, until Dart
-  /// stops listening. Nothing can be sent there while there is one.
+  /// stops listening. Nothing can be sent there while there is one. A room the device does not know has only an error.
   Stream<List<String>> identityChanges({required String roomId}) => RustLib
       .instance
       .api

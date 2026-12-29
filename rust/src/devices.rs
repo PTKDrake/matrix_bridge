@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-use futures_util::{StreamExt, stream::BoxStream};
+use futures_util::StreamExt;
 use matrix_sdk::{
     Client,
     encryption::VerificationState,
@@ -19,7 +19,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::crypto::store::CryptoStore;
 use matrix_sdk_sqlite::SqliteCryptoStore;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::{
     client::{BridgeClient, SyncState},
@@ -75,8 +75,8 @@ impl BridgeClient {
     }
 
     /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, as this device hears
-    /// of them. A device that logged out is not told.
-    pub async fn device_changes(&self) -> Result<BoxStream<'static, Vec<String>>> {
+    /// of them, until this client or the receiver is dropped. A device that logged out is not told.
+    pub async fn device_changes(&self) -> Result<mpsc::UnboundedReceiver<Vec<String>>> {
         let client = self.sdk();
         let user_id = client.user_id().ok_or(BridgeError::NotVerified)?.to_owned();
         let updates = client.encryption().devices_stream().await.map_err(sdk)?;
@@ -89,7 +89,7 @@ impl BridgeClient {
                 .collect();
             std::future::ready((!changed.is_empty()).then_some(changed))
         });
-        Ok(changes.boxed())
+        Ok(self.watch(changes))
     }
 }
 
