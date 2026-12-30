@@ -41,6 +41,8 @@ use crate::{
 
 /// How long sharing may take, with all its requests.
 const SHARE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How much of that the key backup may take.
+const BACKUP_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most keys one to-device message holds, well under the 64 KiB an event may take.
 const KEYS_PER_MESSAGE: usize = 40;
 const EVENTS_PER_REQUEST: u32 = 100;
@@ -94,10 +96,8 @@ impl BridgeClient {
         let room_id = room.room_id();
         let encryption = self.client.encryption();
         let backups = encryption.backups();
-        backups
-            .download_room_keys_for_room(room_id)
-            .await
-            .map_err(sdk)?;
+        // Without an answer, what this device has already goes all the same: there is no second try.
+        let _ = timeout(BACKUP_TIMEOUT, backups.download_room_keys_for_room(room_id)).await;
         let bundle = self.key_bundle(room_id).await?;
         if bundle.room_keys.is_empty() {
             return Ok(HistoryDelivery::Empty);
@@ -159,6 +159,8 @@ impl BridgeClient {
         {
             return Ok(HistoryDelivery::Undelivered);
         }
+        // Again, as finding and uploading the keys can take a while.
+        self.refuse_changed_identity(room, user_id).await?;
         let mut devices = self.signed_devices(user_id).await?;
         for content in contents {
             if devices.is_empty() {

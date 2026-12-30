@@ -27,10 +27,13 @@ use matrix_sdk_base::crypto::{
 use rand::{Rng, distributions::Alphanumeric};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{
-    Mutex,
-    broadcast::{self, error::RecvError},
-    mpsc,
+use tokio::{
+    sync::{
+        Mutex,
+        broadcast::{self, error::RecvError},
+        mpsc,
+    },
+    time::{Instant, sleep},
 };
 
 use crate::{
@@ -43,6 +46,8 @@ const ARRIVALS: &[u8] = b"matrix_bridge.to_device";
 /// Someone may be away for days before their app takes what came.
 const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MOST_KEPT: usize = 100;
+/// When to look for a sender again whom the homeserver could not tell of.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
 
 /// A to-device message that arrived encrypted from a device its owner cross-signed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,8 +135,9 @@ impl Arrival {
 /// done with them.
 #[derive(Clone)]
 pub(crate) struct Inbox {
-    /// What arrives from now on. Who listens and falls behind reads the store again.
-    told: broadcast::Sender<SignedToDevice>,
+    /// What arrives from now on, or none when its sender could not be looked up and it is only in the store. Who listens
+    /// and falls behind reads the store again.
+    told: broadcast::Sender<Option<SignedToDevice>>,
     /// Held while the kept ones change.
     changing: Arc<Mutex<()>>,
 }
@@ -158,9 +164,12 @@ impl Inbox {
                     }
                     // Checking the sender may ask the homeserver for their devices, which must not hold up the sync.
                     tokio::spawn(async move {
-                        if inbox.is_signed(&client, &arrival).await {
-                            let _ = inbox.told.send(arrival.message);
-                        }
+                        let message = match inbox.is_signed(&client, &arrival).await {
+                            Ok(true) => Some(arrival.message),
+                            Ok(false) => return,
+                            Err(_) => None,
+                        };
+                        let _ = inbox.told.send(message);
                     });
                 }
             },
@@ -168,43 +177,60 @@ impl Inbox {
         inbox
     }
 
-    /// Drops one that is not. False as well when that cannot be told: it stays for the next one who listens.
-    async fn is_signed(&self, client: &Client, arrival: &Arrival) -> bool {
-        let is_signed = arrival.is_signed(client).await;
-        if matches!(is_signed, Ok(false)) {
+    /// Drops one that is not. An error is no answer.
+    async fn is_signed(&self, client: &Client, arrival: &Arrival) -> Result<bool> {
+        let is_signed = arrival.is_signed(client).await?;
+        if !is_signed {
             let _ = self.forget(client, &arrival.message.id).await;
         }
-        is_signed.unwrap_or(false)
+        Ok(is_signed)
     }
 
     /// Tells what is kept, and then what arrives, each message once.
     async fn follow(
         &self,
         client: &Client,
-        mut told: broadcast::Receiver<SignedToDevice>,
+        mut told: broadcast::Receiver<Option<SignedToDevice>>,
         listener: mpsc::UnboundedSender<SignedToDevice>,
     ) {
         // Those kept, which can arrive while they are read.
         let mut seen = HashSet::new();
         loop {
+            let mut has_unknown = false;
             // It also drops what is too old by now.
             for arrival in self.change(client, |_| {}).await.unwrap_or_default() {
-                if !seen.contains(&arrival.message.id) && self.is_signed(client, &arrival).await {
-                    seen.insert(arrival.message.id.clone());
-                    if listener.send(arrival.message).is_err() {
-                        return;
+                if seen.contains(&arrival.message.id) {
+                    continue;
+                }
+                match self.is_signed(client, &arrival).await {
+                    Ok(true) => {
+                        seen.insert(arrival.message.id.clone());
+                        if listener.send(arrival.message).is_err() {
+                            return;
+                        }
                     }
+                    Ok(false) => {}
+                    Err(_) => has_unknown = true,
                 }
             }
+            let again = sleep(ASK_AGAIN);
+            tokio::pin!(again);
             loop {
                 let message = tokio::select! {
                     message = told.recv() => message,
                     () = listener.closed() => return,
+                    () = &mut again, if has_unknown => break,
                 };
                 match message {
-                    Ok(message) => {
+                    Ok(Some(message)) => {
                         if seen.insert(message.id.clone()) && listener.send(message).is_err() {
                             return;
+                        }
+                    }
+                    Ok(None) => {
+                        if !has_unknown {
+                            has_unknown = true;
+                            again.as_mut().reset(Instant::now() + ASK_AGAIN);
                         }
                     }
                     Err(RecvError::Lagged(_)) => break,
