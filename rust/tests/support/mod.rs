@@ -320,6 +320,10 @@ pub enum Failure {
     Break,
     /// No answer comes.
     Silence,
+    /// The answer breaks after so many bytes.
+    Cut(u64),
+    /// Nothing more comes after so many bytes.
+    Stall(u64),
     /// The proxy answers this itself, with a body that is no JSON.
     Status(&'static str),
     /// It passes, and a challenge is answered for this user: as a homeserver that asks for no authentication.
@@ -379,6 +383,8 @@ async fn pass(
     let head = String::from_utf8(read[..end].to_vec()).ok()?;
     let request = head.lines().next()?.to_owned();
     let failure = failing.lock().unwrap().clone();
+    let mut most = u64::MAX;
+    let mut stalls = false;
     if let Some((part, failure)) = failure
         && request.contains(&part)
     {
@@ -407,6 +413,8 @@ async fn pass(
                 return None;
             }
             Failure::Silence => std::future::pending().await,
+            Failure::Cut(bytes) => most = bytes,
+            Failure::Stall(bytes) => (most, stalls) = (bytes, true),
             Failure::Status(status) => {
                 let answer = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy"
@@ -430,7 +438,8 @@ async fn pass(
         .ok()?;
     server.write_all(&read[end + 4..]).await.ok()?;
     let (mut from_client, mut to_client) = client.split();
-    let (mut from_server, mut to_server) = server.split();
+    let (from_server, mut to_server) = server.split();
+    let mut from_server = from_server.take(most);
     let up = async {
         let _ = tokio::io::copy(&mut from_client, &mut to_server).await;
         std::future::pending::<()>().await;
@@ -438,6 +447,9 @@ async fn pass(
     tokio::select! {
         () = up => {}
         _ = tokio::io::copy(&mut from_server, &mut to_client) => {}
+    }
+    if stalls {
+        std::future::pending::<()>().await;
     }
     to_client.shutdown().await.ok()
 }

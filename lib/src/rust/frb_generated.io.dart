@@ -149,6 +149,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<MatrixDownload> dco_decode_StreamSink_matrix_download_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<MatrixRoomsUpdate>
   dco_decode_StreamSink_matrix_rooms_update_Sse(dynamic raw);
 
@@ -177,6 +182,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixDraft dco_decode_box_autoadd_matrix_draft(dynamic raw);
+
+  @protected
+  MatrixException dco_decode_box_autoadd_matrix_exception(dynamic raw);
 
   @protected
   MatrixFile dco_decode_box_autoadd_matrix_file(dynamic raw);
@@ -248,6 +256,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixAccountDevice dco_decode_matrix_account_device(dynamic raw);
+
+  @protected
+  MatrixDownload dco_decode_matrix_download(dynamic raw);
+
+  @protected
+  MatrixDownloadState dco_decode_matrix_download_state(dynamic raw);
 
   @protected
   MatrixDraft dco_decode_matrix_draft(dynamic raw);
@@ -323,6 +337,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  MatrixException? dco_decode_opt_box_autoadd_matrix_exception(dynamic raw);
 
   @protected
   MatrixFileThumbnail? dco_decode_opt_box_autoadd_matrix_file_thumbnail(
@@ -479,6 +496,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<MatrixDownload> sse_decode_StreamSink_matrix_download_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<MatrixRoomsUpdate>
   sse_decode_StreamSink_matrix_rooms_update_Sse(SseDeserializer deserializer);
 
@@ -509,6 +531,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixDraft sse_decode_box_autoadd_matrix_draft(SseDeserializer deserializer);
+
+  @protected
+  MatrixException sse_decode_box_autoadd_matrix_exception(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MatrixFile sse_decode_box_autoadd_matrix_file(SseDeserializer deserializer);
@@ -610,6 +637,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MatrixDownload sse_decode_matrix_download(SseDeserializer deserializer);
+
+  @protected
+  MatrixDownloadState sse_decode_matrix_download_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MatrixDraft sse_decode_matrix_draft(SseDeserializer deserializer);
 
   @protected
@@ -705,6 +740,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  MatrixException? sse_decode_opt_box_autoadd_matrix_exception(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MatrixFileThumbnail? sse_decode_opt_box_autoadd_matrix_file_thumbnail(
@@ -889,6 +929,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_matrix_download_Sse(
+    RustStreamSink<MatrixDownload> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_matrix_rooms_update_Sse(
     RustStreamSink<MatrixRoomsUpdate> self,
     SseSerializer serializer,
@@ -927,6 +973,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_matrix_draft(
     MatrixDraft self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_matrix_exception(
+    MatrixException self,
     SseSerializer serializer,
   );
 
@@ -1047,6 +1099,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_matrix_account_device(
     MatrixAccountDevice self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_download(
+    MatrixDownload self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_download_state(
+    MatrixDownloadState self,
     SseSerializer serializer,
   );
 
@@ -1179,6 +1243,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_matrix_exception(
+    MatrixException? self,
     SseSerializer serializer,
   );
 
