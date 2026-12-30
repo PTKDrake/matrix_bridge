@@ -687,7 +687,10 @@ async fn sending_at_once_beside_the_queue_survives_every_new_room_key() {
         .await
         .unwrap();
     eventually("the setting is known", || async {
-        an.room_state(&room_id, "m.room.encryption").await.unwrap() == Some(encryption.clone())
+        an.room_state(&room_id, "m.room.encryption", "")
+            .await
+            .unwrap()
+            == Some(encryption.clone())
     })
     .await;
     let (an_shown, binh_shown) = (timeline(&an, &room_id), timeline(&binh, &room_id));

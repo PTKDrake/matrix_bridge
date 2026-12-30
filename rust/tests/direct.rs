@@ -108,7 +108,7 @@ async fn sees(client: &BridgeClient, room_id: &RoomId, people: usize) {
 async fn has_power(client: &BridgeClient, other: &BridgeClient, room_id: &RoomId) {
     let other = other.sdk().user_id().unwrap().as_str();
     eventually("the other person has the power", || async {
-        let levels = client.room_state(room_id, "m.room.power_levels").await;
+        let levels = client.room_state(room_id, "m.room.power_levels", "").await;
         levels.unwrap().unwrap()["users"][other] == 100
     })
     .await;
@@ -240,7 +240,7 @@ async fn the_first_message_is_read_every_time() {
         reads(&other, &room_id, &first, "chào").await;
         assert_eq!(open(&an, &other, &alias).await.unwrap(), room_id);
         assert_eq!(
-            an.room_state(&room_id, "m.room.power_levels")
+            an.room_state(&room_id, "m.room.power_levels", "")
                 .await
                 .unwrap()
                 .unwrap()["events"]["m.room.pinned_events"],
@@ -423,7 +423,7 @@ async fn someone_who_declines_while_the_alias_settles_is_noticed() {
         room_id
     });
     assert!(matches!(opened, Err(BridgeError::PeerNotInRoom)));
-    let levels = an.room_state(&room_id, "m.room.power_levels").await;
+    let levels = an.room_state(&room_id, "m.room.power_levels", "").await;
     let peer = binh.sdk().user_id().unwrap().as_str();
     assert!(levels.unwrap().unwrap()["users"].get(peer).is_none());
 

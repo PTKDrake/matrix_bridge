@@ -223,9 +223,15 @@ async fn power_goes_by_what_the_homeserver_has() {
         .await
         .unwrap();
     becomes("the request is told", &rooms, |rooms| {
-        rooms[0].state.iter().any(|state| state.state_key == key)
+        rooms[0].state.iter().any(|state| {
+            state.state_key == key && state.sender == binh_id.as_str() && state.sent_at > 0
+        })
     })
     .await;
+
+    let pending = binh.room_state(&group, REQUEST, &key).await.unwrap();
+    assert_eq!(pending, Some(json!({ "pending": true })));
+    assert_eq!(binh.room_state(&group, REQUEST, "").await.unwrap(), None);
 
     let address = binh
         .upload_public(PICTURE.to_vec(), "image/png")
@@ -239,6 +245,21 @@ async fn power_goes_by_what_the_homeserver_has() {
     })
     .await;
     assert!(!an.thumbnail(&address, 64).await.unwrap().is_empty());
+
+    let size = PICTURE.len() as u64;
+    // Asked for twice: of the homeserver, then of the store.
+    for _ in 0..2 {
+        let short = an.download_public(&address, size - 1).await;
+        assert!(matches!(short, Err(BridgeError::FileTooLarge)));
+        assert_eq!(an.download_public(&address, size).await.unwrap(), PICTURE);
+    }
+    let nothing = an.download_public("https://example.org/a.png", size).await;
+    assert!(matches!(nothing, Err(BridgeError::BrokenFile)));
+    let missing = format!("{address}x");
+    assert!(matches!(
+        an.download_public(&missing, size).await,
+        Err(BridgeError::Sdk(_))
+    ));
     assert!(binh.upload_public(PICTURE.to_vec(), "").await.is_err());
 }
 

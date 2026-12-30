@@ -83,6 +83,11 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String path,
   });
 
+  /// A file that is not encrypted, by its `mxc://` address, just as it was uploaded: `thumbnail` may give a picture that
+  /// moves as one that stands still. Everyone who writes in a room chooses what an address in it leads to, so one of more
+  /// than `max_size` bytes is `FileTooLarge` and not read further. The store keeps one of up to 20 MB for a while.
+  Future<Uint8List> downloadPublic({required String url, required int maxSize});
+
   /// What the user was writing in a room, from the encrypted store; an empty text when that is nothing.
   Future<MatrixDraft> draft({required String roomId});
 
@@ -231,10 +236,11 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Tries a message that failed again.
   Future<void> retry({required String roomId, required String transactionId});
 
-  /// The content of a state event with an empty state key, as JSON.
+  /// The content of a state event, as JSON, by what the store has; for most types the state key is empty.
   Future<String?> roomState({
     required String roomId,
     required String eventType,
+    required String stateKey,
   });
 
   /// The rooms of the account, starting with those in the store, until Dart stops listening. A device has one list:
@@ -332,7 +338,7 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   Future<String> uploadEncrypted({required List<int> data});
 
   /// Uploads a file in clear, as state needs it: the avatar of a room. The homeserver and everyone on it who knows its
-  /// address can read it. Returns the `mxc://` address, which `thumbnail` takes.
+  /// address can read it. Returns the `mxc://` address, which `thumbnail` and `download_public` take.
   Future<String> uploadPublic({
     required List<int> data,
     required String contentType,
@@ -535,6 +541,9 @@ enum MatrixErrorKind {
 
   /// What the homeserver sent is not the file its message tells of.
   brokenFile,
+
+  /// The file is larger than what was asked for.
+  fileTooLarge,
 
   /// The homeserver, the network or the store failed.
   other,
@@ -1015,15 +1024,26 @@ class MatrixStateContent {
 
   /// As JSON.
   final String content;
+  final String sender;
+
+  /// When the homeserver took it, in milliseconds.
+  final PlatformInt64 sentAt;
 
   const MatrixStateContent({
     required this.eventType,
     required this.stateKey,
     required this.content,
+    required this.sender,
+    required this.sentAt,
   });
 
   @override
-  int get hashCode => eventType.hashCode ^ stateKey.hashCode ^ content.hashCode;
+  int get hashCode =>
+      eventType.hashCode ^
+      stateKey.hashCode ^
+      content.hashCode ^
+      sender.hashCode ^
+      sentAt.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1032,7 +1052,9 @@ class MatrixStateContent {
           runtimeType == other.runtimeType &&
           eventType == other.eventType &&
           stateKey == other.stateKey &&
-          content == other.content;
+          content == other.content &&
+          sender == other.sender &&
+          sentAt == other.sentAt;
 }
 
 enum MatrixSyncState {

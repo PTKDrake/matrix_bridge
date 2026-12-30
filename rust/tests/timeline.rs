@@ -794,7 +794,11 @@ async fn a_user_edits_pins_and_sends_at_once() {
         .await
         .unwrap();
     eventually("the pin is known", async || {
-        binh.room_state(&room_id, PINNED).await.unwrap().as_ref() == Some(&pinned)
+        binh.room_state(&room_id, PINNED, "")
+            .await
+            .unwrap()
+            .as_ref()
+            == Some(&pinned)
     })
     .await;
 

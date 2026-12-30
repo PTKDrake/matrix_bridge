@@ -65,6 +65,8 @@ pub enum MatrixErrorKind {
     UnsupportedAuth,
     /// What the homeserver sent is not the file its message tells of.
     BrokenFile,
+    /// The file is larger than what was asked for.
+    FileTooLarge,
     /// The homeserver, the network or the store failed.
     Other,
 }
@@ -102,6 +104,7 @@ impl From<BridgeError> for MatrixException {
             BridgeError::WrongRecoveryKey => MatrixErrorKind::WrongRecoveryKey,
             BridgeError::UnsupportedAuth => MatrixErrorKind::UnsupportedAuth,
             BridgeError::BrokenFile => MatrixErrorKind::BrokenFile,
+            BridgeError::FileTooLarge => MatrixErrorKind::FileTooLarge,
             BridgeError::Sdk(_) => MatrixErrorKind::Other,
         };
         Self {
@@ -547,12 +550,17 @@ impl MatrixDevice {
             .await?)
     }
 
-    /// The content of a state event with an empty state key, as JSON.
-    pub async fn room_state(&self, room_id: String, event_type: String) -> Answer<Option<String>> {
+    /// The content of a state event, as JSON, by what the store has; for most types the state key is empty.
+    pub async fn room_state(
+        &self,
+        room_id: String,
+        event_type: String,
+        state_key: String,
+    ) -> Answer<Option<String>> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         Ok(self
             .client()
-            .room_state(&room_id, &event_type)
+            .room_state(&room_id, &event_type, &state_key)
             .await?
             .map(|content| content.to_string()))
     }
@@ -766,9 +774,16 @@ impl MatrixDevice {
     }
 
     /// Uploads a file in clear, as state needs it: the avatar of a room. The homeserver and everyone on it who knows its
-    /// address can read it. Returns the `mxc://` address, which `thumbnail` takes.
+    /// address can read it. Returns the `mxc://` address, which `thumbnail` and `download_public` take.
     pub async fn upload_public(&self, data: Vec<u8>, content_type: String) -> Answer<String> {
         Ok(self.client().upload_public(data, &content_type).await?)
+    }
+
+    /// A file that is not encrypted, by its `mxc://` address, just as it was uploaded: `thumbnail` may give a picture that
+    /// moves as one that stands still. Everyone who writes in a room chooses what an address in it leads to, so one of more
+    /// than `max_size` bytes is `FileTooLarge` and not read further. The store keeps one of up to 20 MB for a while.
+    pub async fn download_public(&self, url: String, max_size: u32) -> Answer<Vec<u8>> {
+        Ok(self.client().download_public(&url, max_size.into()).await?)
     }
 
     /// Encrypts a file and uploads it. Returns the `EncryptedFile` of Matrix as JSON, with its key: only an encrypted
@@ -1117,6 +1132,9 @@ pub struct MatrixStateContent {
     pub state_key: String,
     /// As JSON.
     pub content: String,
+    pub sender: String,
+    /// When the homeserver took it, in milliseconds.
+    pub sent_at: i64,
 }
 
 fn json_by_type(content: BTreeMap<String, serde_json::Value>) -> HashMap<String, String> {
@@ -1175,6 +1193,8 @@ impl From<RoomSummary> for MatrixRoomSummary {
                     event_type: state.event_type,
                     state_key: state.state_key,
                     content: state.content.to_string(),
+                    sender: state.sender,
+                    sent_at: state.sent_at.cast_signed(),
                 })
                 .collect(),
             account_data: json_by_type(room.account_data),
