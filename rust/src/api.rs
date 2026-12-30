@@ -2,8 +2,11 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
-    sync::{Arc, LazyLock, Weak},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -60,6 +63,8 @@ pub enum MatrixErrorKind {
     /// A recovery key that was replaced, or one of another account.
     WrongRecoveryKey,
     UnsupportedAuth,
+    /// What the homeserver sent is not the file its message tells of.
+    BrokenFile,
     /// The homeserver, the network or the store failed.
     Other,
 }
@@ -96,6 +101,7 @@ impl From<BridgeError> for MatrixException {
             BridgeError::MalformedRecoveryKey => MatrixErrorKind::MalformedRecoveryKey,
             BridgeError::WrongRecoveryKey => MatrixErrorKind::WrongRecoveryKey,
             BridgeError::UnsupportedAuth => MatrixErrorKind::UnsupportedAuth,
+            BridgeError::BrokenFile => MatrixErrorKind::BrokenFile,
             BridgeError::Sdk(_) => MatrixErrorKind::Other,
         };
         Self {
@@ -112,7 +118,27 @@ fn invalid(error: impl std::error::Error) -> MatrixException {
     }
 }
 
+const DOWNLOAD_TOLD_EVERY: Duration = Duration::from_millis(200);
+
 type Answer<T> = Result<T, MatrixException>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixDownloadState {
+    Loading,
+    /// The file is whole, and what its message tells of.
+    Done,
+    Failed,
+}
+
+/// How far a file is. One that is `Done` or `Failed` is the last.
+#[derive(Debug, Clone)]
+pub struct MatrixDownload {
+    pub state: MatrixDownloadState,
+    /// In bytes; none of a file the store has.
+    pub received: i64,
+    /// Why it `Failed`.
+    pub error: Option<MatrixException>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatrixMessageState {
@@ -652,6 +678,54 @@ impl MatrixDevice {
     pub async fn download_encrypted(&self, file: String) -> Answer<Vec<u8>> {
         let file = serde_json::from_str(&file).map_err(invalid)?;
         Ok(self.client().download_encrypted(file).await?)
+    }
+
+    /// Writes the content of an `EncryptedFile` of a message, given as JSON, to a file at `path`, without holding it in
+    /// memory: for a video or a document, or anything whose size is not known to be small. Nothing may be at `path`: it
+    /// `Failed` then, and what is there stays. The file comes to `path` whole, right before it is `Done`; until then it
+    /// has a random name in the same folder. When Dart stops listening before `Done`, the download ends and leaves
+    /// nothing, except a file that was `Done` in that moment, which is at `path` already. `BrokenFile` is the error when
+    /// trying again does not help. The store keeps one of up to 20 MB for a while. Give the `size` the message tells: the store gives a
+    /// file only as a whole, and is not asked for a larger one.
+    pub async fn download_file(
+        &self,
+        file: String,
+        size: Option<i64>,
+        path: String,
+        sink: StreamSink<MatrixDownload>,
+    ) {
+        let received = AtomicU64::new(0);
+        let told = |state, error| {
+            let received = received.load(Ordering::Relaxed) as i64;
+            sink.add(MatrixDownload {
+                state,
+                received,
+                error,
+            })
+        };
+        let listened = async {
+            while told(MatrixDownloadState::Loading, None).is_ok() {
+                tokio::time::sleep(DOWNLOAD_TOLD_EVERY).await;
+            }
+        };
+        let file = serde_json::from_str(&file).unwrap_or_default();
+        let size = size.and_then(|size| u64::try_from(size).ok());
+        tokio::select! {
+            () = listened => {}
+            done = self.client().download_file(file, size, Path::new(&path), &received) => {
+                match done {
+                    Ok(()) => {
+                        if told(MatrixDownloadState::Done, None).is_err() {
+                            // Nobody hears of it. It is what this download put there, as nothing was before.
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                    Err(error) => {
+                        let _ = told(MatrixDownloadState::Failed, Some(error.into()));
+                    }
+                }
+            }
+        }
     }
 
     pub async fn mark_unread(&self, room_id: String) -> Answer<()> {

@@ -44,6 +44,8 @@ pub enum BridgeError {
     MalformedRecoveryKey,
     #[error("the recovery key does not open the chat identity of this account")]
     WrongRecoveryKey,
+    #[error("the file is not the one its message tells of")]
+    BrokenFile,
     #[error("the homeserver asked for an authentication this library does not know")]
     UnsupportedAuth,
     #[error(transparent)]

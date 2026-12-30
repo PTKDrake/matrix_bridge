@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`, `tell`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -43,6 +43,19 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// The content of an `EncryptedFile` of a message, given as JSON. The store keeps one of up to 20 MB for a
   /// while.
   Future<Uint8List> downloadEncrypted({required String file});
+
+  /// Writes the content of an `EncryptedFile` of a message, given as JSON, to a file at `path`, without holding it in
+  /// memory: for a video or a document, or anything whose size is not known to be small. Nothing may be at `path`: it
+  /// `Failed` then, and what is there stays. The file comes to `path` whole, right before it is `Done`; until then it
+  /// has a random name in the same folder. When Dart stops listening before `Done`, the download ends and leaves
+  /// nothing, except a file that was `Done` in that moment, which is at `path` already. `BrokenFile` is the error when
+  /// trying again does not help. The store keeps one of up to 20 MB for a while. Give the `size` the message tells: the store gives a
+  /// file only as a whole, and is not asked for a larger one.
+  Stream<MatrixDownload> downloadFile({
+    required String file,
+    PlatformInt64? size,
+    required String path,
+  });
 
   /// What the user was writing in a room, from the encrypted store; an empty text when that is nothing.
   Future<MatrixDraft> draft({required String roomId});
@@ -358,6 +371,43 @@ class MatrixAccountDevice {
           lastSeenAt == other.lastSeenAt;
 }
 
+/// How far a file is. One that is `Done` or `Failed` is the last.
+class MatrixDownload {
+  final MatrixDownloadState state;
+
+  /// In bytes; none of a file the store has.
+  final PlatformInt64 received;
+
+  /// Why it `Failed`.
+  final MatrixException? error;
+
+  const MatrixDownload({
+    required this.state,
+    required this.received,
+    this.error,
+  });
+
+  @override
+  int get hashCode => state.hashCode ^ received.hashCode ^ error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MatrixDownload &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          received == other.received &&
+          error == other.error;
+}
+
+enum MatrixDownloadState {
+  loading,
+
+  /// The file is whole, and what its message tells of.
+  done,
+  failed,
+}
+
 /// What the user is writing in a room. `html` has its formatting, as whom it mentions; the app writes and reads it.
 class MatrixDraft {
   final String text;
@@ -421,6 +471,9 @@ enum MatrixErrorKind {
   /// A recovery key that was replaced, or one of another account.
   wrongRecoveryKey,
   unsupportedAuth,
+
+  /// What the homeserver sent is not the file its message tells of.
+  brokenFile,
 
   /// The homeserver, the network or the store failed.
   other,

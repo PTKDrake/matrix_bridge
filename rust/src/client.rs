@@ -13,6 +13,7 @@ use matrix_sdk::{
         EncryptionSettings, recovery::RecoveryError, secret_storage::SecretStorageError,
         verification::VerificationRequest,
     },
+    media::MediaRetentionPolicy,
     ruma::{
         EventId, OwnedRoomId, RoomId, UserId,
         api::client::{
@@ -151,6 +152,12 @@ impl BridgeClient {
                 backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
             })
             .build()
+            .await
+            .map_err(sdk)?;
+        // The SDK keeps every file for ever by default. What still has to be sent is kept whatever its size and age.
+        client
+            .media()
+            .set_media_retention_policy(MediaRetentionPolicy::default())
             .await
             .map_err(sdk)?;
         // The queue of a room sends only once `keep_sending` or `send` found nothing against it.

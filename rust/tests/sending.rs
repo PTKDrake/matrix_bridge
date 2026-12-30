@@ -1,6 +1,12 @@
 mod support;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use matrix_bridge::{
     BridgeClient, BridgeError, ClientConfig, DeviceTrust, Draft, FileThumbnail, Message,
@@ -740,6 +746,178 @@ async fn a_file_is_what_its_own_key_makes_of_it() {
     assert_eq!(binh.download_encrypted(file).await.unwrap(), picture);
     let failed = tokio::time::timeout(Duration::from_secs(60), an.upload_encrypted(picture));
     assert!(failed.await.expect("it gives up").is_err());
+}
+
+/// The names in a folder.
+fn names(folder: &tempfile::TempDir) -> Vec<String> {
+    let entries = std::fs::read_dir(folder.path()).unwrap();
+    entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// More than the store keeps.
+fn large() -> Vec<u8> {
+    (0..21_u32 << 18).flat_map(u32::to_le_bytes).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_written_out_only_when_it_is_whole() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("a file");
+    std::fs::write(&target, "from before").unwrap();
+    let kept = || {
+        assert_eq!(names(&folder), ["a file"]);
+        assert_eq!(std::fs::read(&target).unwrap(), b"from before");
+    };
+    let received = AtomicU64::new(0);
+    let video = large();
+    let file = an.upload_encrypted(video.clone()).await.unwrap();
+    let mut forged = file.clone();
+    forged["hashes"]["sha256"] = json!("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
+    let mut without_hash = file.clone();
+    without_hash["hashes"] = json!({});
+    for broken in [forged, without_hash, json!({})] {
+        let failed = binh.download_file(broken, None, &target, &received).await;
+        assert!(matches!(failed, Err(BridgeError::BrokenFile)), "{failed:?}");
+        kept();
+    }
+    for failure in [Failure::Cut(4 << 20), Failure::Status("404 Not Found")] {
+        proxy.fail("/media/", failure);
+        let failed = binh.download_file(file.clone(), None, &target, &received);
+        let failed = failed.await;
+        assert!(matches!(failed, Err(BridgeError::Sdk(_))), "{failed:?}");
+        kept();
+    }
+    proxy.heal();
+    // Also a whole file does not take the place of another.
+    let failed = binh.download_file(file.clone(), None, &target, &received);
+    let failed = failed.await;
+    assert!(matches!(failed, Err(BridgeError::Sdk(_))), "{failed:?}");
+    kept();
+    std::fs::remove_file(&target).unwrap();
+
+    let received = AtomicU64::new(0);
+    let (one, other) = tokio::join!(
+        binh.download_file(file.clone(), None, &target, &received),
+        binh.download_file(file.clone(), None, &target, &received),
+    );
+    assert!(one.is_ok() != other.is_ok(), "{one:?} {other:?}");
+    assert_eq!(names(&folder), ["a file"]);
+    assert!(std::fs::read(&target).unwrap() == video);
+    assert_eq!(received.into_inner(), 2 * video.len() as u64);
+
+    let nowhere = folder.path().join("no folder/a file");
+    let received = AtomicU64::new(0);
+    let failed = binh.download_file(file, None, &nowhere, &received).await;
+    assert!(matches!(failed, Err(BridgeError::Sdk(_))), "{failed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_given_up_leaves_nothing() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("a file");
+    let video = large();
+    let file = an.upload_encrypted(video.clone()).await.unwrap();
+
+    // In the middle, and with all of it here but not yet checked.
+    for (failure, all) in [
+        (Some(Failure::Stall(4 << 20)), 3 << 20),
+        (None, video.len() as u64),
+    ] {
+        proxy.heal();
+        if let Some(failure) = failure {
+            proxy.fail("/media/", failure);
+        }
+        let received = AtomicU64::new(0);
+        let arrived = async {
+            while received.load(Ordering::Relaxed) < all {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = arrived => {}
+            done = binh.download_file(file.clone(), None, &target, &received) => panic!("{done:?}"),
+        }
+        eventually("nothing is left", || async { names(&folder).is_empty() }).await;
+        // Nor does it come later.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(names(&folder).is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_file_is_written_out_again_without_network() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let (an, binh) = pair(&server).await;
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("a file");
+    let file = an.upload_encrypted(b"a document".to_vec()).await.unwrap();
+    let received = AtomicU64::new(0);
+    binh.download_file(file.clone(), Some(10), &target, &received)
+        .await
+        .unwrap();
+    std::fs::remove_file(&target).unwrap();
+    proxy.fail("/media/", Failure::Break);
+    binh.download_file(file.clone(), Some(10), &target, &received)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"a document");
+    std::fs::remove_file(&target).unwrap();
+    assert_eq!(
+        binh.download_encrypted(file.clone()).await.unwrap(),
+        b"a document"
+    );
+    // The store is not asked for one that would fill the memory.
+    let failed = binh.download_file(file.clone(), Some(21 << 20), &target, &received);
+    assert!(matches!(failed.await, Err(BridgeError::Sdk(_))));
+    proxy.heal();
+
+    // The same error as for one the store does not have.
+    let mut without_hash = file.clone();
+    without_hash["hashes"] = json!({});
+    let mut forged = file;
+    forged["hashes"]["sha256"] = json!("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
+    for broken in [without_hash, forged] {
+        let failed = binh.download_encrypted(broken.clone()).await;
+        assert!(matches!(failed, Err(BridgeError::BrokenFile)), "{failed:?}");
+        let failed = binh.download_file(broken, None, &target, &received).await;
+        assert!(matches!(failed, Err(BridgeError::BrokenFile)), "{failed:?}");
+    }
+
+    let empty = an.upload_encrypted(Vec::new()).await.unwrap();
+    binh.download_file(empty, None, &target, &received)
+        .await
+        .unwrap();
+    assert!(std::fs::read(&target).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_comes_from_a_homeserver_before_authenticated_media() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    proxy.fail("/versions", Failure::Answer(r#"{"versions":["v1.10"]}"#));
+    let an = server.device("an", "AN1").await;
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("a file");
+    let file = an.upload_encrypted(b"a document".to_vec()).await.unwrap();
+    let received = AtomicU64::new(0);
+    proxy.fail(
+        "/client/v1/media/download/",
+        Failure::Status("404 Not Found"),
+    );
+    an.download_file(file, None, &target, &received)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"a document");
 }
 
 #[tokio::test(flavor = "multi_thread")]
