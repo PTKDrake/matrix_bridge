@@ -683,7 +683,7 @@ async fn sending_at_once_beside_the_queue_survives_every_new_room_key() {
     let room_id = encrypted_room(&an, &binh).await;
     // Every message gets a key of its own, so two that are encrypted together would share a spent one.
     let encryption = json!({ "algorithm": "m.megolm.v1.aes-sha2", "rotation_period_msgs": 1 });
-    an.set_room_state(&room_id, "m.room.encryption", &encryption)
+    an.set_room_state(&room_id, "m.room.encryption", "", &encryption)
         .await
         .unwrap();
     eventually("the setting is known", || async {

@@ -53,6 +53,17 @@ impl BridgeClient {
         serde_json::to_value(file).map_err(sdk)
     }
 
+    /// Uploads a file that everyone who knows its address can read, the homeserver too, as state needs it: the avatar of
+    /// a room. Returns its `mxc://` address.
+    pub async fn upload_public(&self, data: Vec<u8>, content_type: &str) -> Result<String> {
+        let content_type = content_type.parse().map_err(sdk)?;
+        let time = Duration::from_secs(60).max(Duration::from_secs(data.len() as u64 / 50_000));
+        let config = RequestConfig::new().retry_limit(2).timeout(time);
+        let media = self.client.media();
+        let uploaded = media.upload(&content_type, data, Some(config)).await;
+        Ok(uploaded.map_err(sdk)?.content_uri.to_string())
+    }
+
     /// The content of an `EncryptedFile` of a message. The store keeps one of up to 20 MB, encrypted as everything in
     /// it, until it was not asked for in a long time or others need the room. `BrokenFile`: what the homeserver has is
     /// not what the message tells of.

@@ -296,6 +296,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixPendingState dco_decode_matrix_pending_state(dynamic raw);
 
   @protected
+  MatrixPushRuleKind dco_decode_matrix_push_rule_kind(dynamic raw);
+
+  @protected
   MatrixReaction dco_decode_matrix_reaction(dynamic raw);
 
   @protected
@@ -683,6 +686,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixPendingState sse_decode_matrix_pending_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixPushRuleKind sse_decode_matrix_push_rule_kind(
     SseDeserializer deserializer,
   );
 
@@ -1164,6 +1172,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_matrix_pending_state(
     MatrixPendingState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_push_rule_kind(
+    MatrixPushRuleKind self,
     SseSerializer serializer,
   );
 

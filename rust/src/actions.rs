@@ -73,18 +73,19 @@ impl BridgeClient {
         Ok(sent.response.event_id.to_string())
     }
 
-    /// Replaces the state event with an empty state key; `room_state` has it after the next sync. State is never
-    /// encrypted.
+    /// Replaces the state event with this state key, for most types an empty one; `rooms` tells it after the next sync.
+    /// State is never encrypted.
     pub async fn set_room_state(
         &self,
         room_id: &RoomId,
         event_type: &str,
+        state_key: &str,
         content: &Value,
     ) -> Result<()> {
         let request = send_state_event::v3::Request::new_raw(
             room_id.to_owned(),
             StateEventType::from(event_type),
-            String::new(),
+            state_key.to_owned(),
             object(content)?,
         );
         self.client
