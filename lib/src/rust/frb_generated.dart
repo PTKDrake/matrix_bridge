@@ -118,6 +118,7 @@ abstract class RustLibApi extends BaseApi {
   Stream<MatrixDownload> crateApiMatrixDeviceDownloadFile({
     required MatrixDevice that,
     required String file,
+    PlatformInt64? size,
     required String path,
   });
 
@@ -826,6 +827,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Stream<MatrixDownload> crateApiMatrixDeviceDownloadFile({
     required MatrixDevice that,
     required String file,
+    PlatformInt64? size,
     required String path,
   }) {
     final sink = RustStreamSink<MatrixDownload>();
@@ -839,6 +841,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
               serializer,
             );
             sse_encode_String(file, serializer);
+            sse_encode_opt_box_autoadd_i_64(size, serializer);
             sse_encode_String(path, serializer);
             sse_encode_StreamSink_matrix_download_Sse(sink, serializer);
             pdeCallFfi(
@@ -853,7 +856,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             decodeErrorData: null,
           ),
           constMeta: kCrateApiMatrixDeviceDownloadFileConstMeta,
-          argValues: [that, file, path, sink],
+          argValues: [that, file, size, path, sink],
           apiImpl: this,
         ),
       ),
@@ -864,7 +867,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiMatrixDeviceDownloadFileConstMeta =>
       const TaskConstMeta(
         debugName: "MatrixDevice_download_file",
-        argNames: ["that", "file", "path", "sink"],
+        argNames: ["that", "file", "size", "path", "sink"],
       );
 
   @override
@@ -6254,15 +6257,19 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
       .crateApiMatrixDeviceDownloadEncrypted(that: this, file: file);
 
   /// Writes the content of an `EncryptedFile` of a message, given as JSON, to a file at `path`, without holding it in
-  /// memory: for a video or a document, or anything whose size is not known to be small. The file can be opened once
-  /// it is `Done`. It is removed when it `Failed`, and a moment after Dart stops listening, which ends the download.
-  /// `BrokenFile` is the error when trying again does not help. The store keeps one of up to 20 MB for a while.
+  /// memory: for a video or a document, or anything whose size is not known to be small. What is at `path` is replaced
+  /// once it is `Done`, and left alone when it `Failed` or Dart stops listening before, which ends the download.
+  /// Until then it is a file with a random name in the same folder. `BrokenFile` is the error when trying again does
+  /// not help. The store keeps one of up to 20 MB for a while. Give the `size` the message tells: the store gives a
+  /// file only as a whole, and is not asked for a larger one.
   Stream<MatrixDownload> downloadFile({
     required String file,
+    PlatformInt64? size,
     required String path,
   }) => RustLib.instance.api.crateApiMatrixDeviceDownloadFile(
     that: this,
     file: file,
+    size: size,
     path: path,
   );
 

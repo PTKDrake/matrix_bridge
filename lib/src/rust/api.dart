@@ -45,11 +45,14 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   Future<Uint8List> downloadEncrypted({required String file});
 
   /// Writes the content of an `EncryptedFile` of a message, given as JSON, to a file at `path`, without holding it in
-  /// memory: for a video or a document, or anything whose size is not known to be small. The file can be opened once
-  /// it is `Done`. It is removed when it `Failed`, and a moment after Dart stops listening, which ends the download.
-  /// `BrokenFile` is the error when trying again does not help. The store keeps one of up to 20 MB for a while.
+  /// memory: for a video or a document, or anything whose size is not known to be small. What is at `path` is replaced
+  /// once it is `Done`, and left alone when it `Failed` or Dart stops listening before, which ends the download.
+  /// Until then it is a file with a random name in the same folder. `BrokenFile` is the error when trying again does
+  /// not help. The store keeps one of up to 20 MB for a while. Give the `size` the message tells: the store gives a
+  /// file only as a whole, and is not asked for a larger one.
   Stream<MatrixDownload> downloadFile({
     required String file,
+    PlatformInt64? size,
     required String path,
   });
 

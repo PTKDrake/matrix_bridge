@@ -681,12 +681,15 @@ impl MatrixDevice {
     }
 
     /// Writes the content of an `EncryptedFile` of a message, given as JSON, to a file at `path`, without holding it in
-    /// memory: for a video or a document, or anything whose size is not known to be small. The file can be opened once
-    /// it is `Done`. It is removed when it `Failed`, and a moment after Dart stops listening, which ends the download.
-    /// `BrokenFile` is the error when trying again does not help. The store keeps one of up to 20 MB for a while.
+    /// memory: for a video or a document, or anything whose size is not known to be small. What is at `path` is replaced
+    /// once it is `Done`, and left alone when it `Failed` or Dart stops listening before, which ends the download.
+    /// Until then it is a file with a random name in the same folder. `BrokenFile` is the error when trying again does
+    /// not help. The store keeps one of up to 20 MB for a while. Give the `size` the message tells: the store gives a
+    /// file only as a whole, and is not asked for a larger one.
     pub async fn download_file(
         &self,
         file: String,
+        size: Option<i64>,
         path: String,
         sink: StreamSink<MatrixDownload>,
     ) {
@@ -705,13 +708,21 @@ impl MatrixDevice {
             }
         };
         let file = serde_json::from_str(&file).unwrap_or_default();
+        let size = size.and_then(|size| u64::try_from(size).ok());
         tokio::select! {
             () = listened => {}
-            done = self.client().download_file(file, Path::new(&path), &received) => {
-                let _ = match done {
-                    Ok(()) => told(MatrixDownloadState::Done, None),
-                    Err(error) => told(MatrixDownloadState::Failed, Some(error.into())),
-                };
+            done = self.client().download_file(file, size, Path::new(&path), &received) => {
+                match done {
+                    Ok(()) => {
+                        if told(MatrixDownloadState::Done, None).is_err() {
+                            // Nobody would remove it.
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                    Err(error) => {
+                        let _ = told(MatrixDownloadState::Failed, Some(error.into()));
+                    }
+                }
             }
         }
     }

@@ -610,6 +610,7 @@ fn wire__crate__api__MatrixDevice_download_file_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>,
             >>::sse_decode(&mut deserializer);
             let api_file = <String>::sse_decode(&mut deserializer);
+            let api_size = <Option<i64>>::sse_decode(&mut deserializer);
             let api_path = <String>::sse_decode(&mut deserializer);
             let api_sink = <StreamSink<
                 crate::api::MatrixDownload,
@@ -640,6 +641,7 @@ fn wire__crate__api__MatrixDevice_download_file_impl(
                             crate::api::MatrixDevice::download_file(
                                 &*api_that_guard,
                                 api_file,
+                                api_size,
                                 api_path,
                                 api_sink,
                             )

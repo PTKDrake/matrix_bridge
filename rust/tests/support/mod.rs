@@ -70,6 +70,7 @@ port = {port}
 allow_registration = false
 login_with_password = false
 allow_federation = false
+allow_legacy_media = true
 allow_encryption = true
 trusted_servers = []
 new_user_displayname_suffix = ""
@@ -326,6 +327,8 @@ pub enum Failure {
     Stall(u64),
     /// The proxy answers this itself, with a body that is no JSON.
     Status(&'static str),
+    /// The proxy answers this JSON itself.
+    Answer(&'static str),
     /// It passes, and a challenge is answered for this user: as a homeserver that asks for no authentication.
     Authorize(&'static str),
 }
@@ -415,6 +418,14 @@ async fn pass(
             Failure::Silence => std::future::pending().await,
             Failure::Cut(bytes) => most = bytes,
             Failure::Stall(bytes) => (most, stalls) = (bytes, true),
+            Failure::Answer(json) => {
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                client.write_all(answer.as_bytes()).await.ok()?;
+                return None;
+            }
             Failure::Status(status) => {
                 let answer = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy"
