@@ -793,14 +793,19 @@ async fn a_file_is_written_out_only_when_it_is_whole() {
         kept();
     }
     proxy.heal();
+    // Also a whole file does not take the place of another.
+    let failed = binh.download_file(file.clone(), None, &target, &received);
+    let failed = failed.await;
+    assert!(matches!(failed, Err(BridgeError::Sdk(_))), "{failed:?}");
+    kept();
+    std::fs::remove_file(&target).unwrap();
 
     let received = AtomicU64::new(0);
     let (one, other) = tokio::join!(
         binh.download_file(file.clone(), None, &target, &received),
         binh.download_file(file.clone(), None, &target, &received),
     );
-    one.unwrap();
-    other.unwrap();
+    assert!(one.is_ok() != other.is_ok(), "{one:?} {other:?}");
     assert_eq!(names(&folder), ["a file"]);
     assert!(std::fs::read(&target).unwrap() == video);
     assert_eq!(received.into_inner(), 2 * video.len() as u64);
@@ -866,6 +871,7 @@ async fn a_small_file_is_written_out_again_without_network() {
         .await
         .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"a document");
+    std::fs::remove_file(&target).unwrap();
     assert_eq!(
         binh.download_encrypted(file.clone()).await.unwrap(),
         b"a document"

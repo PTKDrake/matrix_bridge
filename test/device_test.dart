@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -430,6 +431,44 @@ require_exp = true
     khanh.dispose();
   });
 
+  test('a file is written to a path that is free, unless given up', () async {
+    final ann = await device('fa', 'FA1');
+    addTearDown(ann.dispose);
+    final folder = await Directory('${data.path}/files').create();
+    final target = File('${folder.path}/a file');
+    final content = Uint8List.fromList(List.filled(3 << 20, 7));
+    final file = await ann.uploadEncrypted(data: content);
+    Stream<MatrixDownload> download() =>
+        ann.downloadFile(file: file, size: content.length, path: target.path);
+
+    final last = await download().last;
+    expect(last.state, MatrixDownloadState.done);
+    expect(last.received, greaterThan(0));
+    expect(await target.readAsBytes(), content);
+
+    await target.writeAsString('before');
+    final refused = await download().last;
+    expect(refused.state, MatrixDownloadState.failed);
+    expect(refused.error!.kind, MatrixErrorKind.other);
+    // `first` stops listening, while the store has the file at once.
+    for (var turn = 0; turn < 5; turn++) {
+      expect((await download().first).state, MatrixDownloadState.loading);
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(await target.readAsString(), 'before');
+    expect(folder.listSync(), hasLength(1));
+
+    await target.delete();
+    for (var turn = 0; turn < 5; turn++) {
+      await download().first;
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(folder.listSync(), isEmpty);
+    }
+
+    final broken = await ann.downloadFile(file: '{}', path: target.path).last;
+    expect(broken.error!.kind, MatrixErrorKind.brokenFile);
+  });
+
   test('the list of rooms starts with an invitation and follows it', () async {
     final giang = await device('giang', 'GIANG1');
     final states = StreamIterator(giang.syncState());
@@ -471,8 +510,9 @@ require_exp = true
       {'actions': <String>[], 'conditions': <Object>[]},
     );
     expect(
-      (await ruled.timeout(const Duration(seconds: 20)))
-          .accountData['m.push_rules'],
+      (await ruled.timeout(
+        const Duration(seconds: 20),
+      )).accountData['m.push_rules'],
       contains('test.rule'),
     );
 
@@ -528,9 +568,9 @@ require_exp = true
     final main = await device('em', 'EM1');
     await main.createIdentity();
     final store = '${data.path}/EM1';
-    final library = File('rust/target/release/libmatrix_bridge.so')
-        .absolute
-        .path;
+    final library = File(
+      'rust/target/release/libmatrix_bridge.so',
+    ).absolute.path;
 
     // As the isolate Firebase starts for a push while the app runs in the background.
     final seen = await Isolate.run(_inBackground(library, url, store));

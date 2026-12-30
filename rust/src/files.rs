@@ -87,10 +87,10 @@ impl BridgeClient {
     }
 
     /// Writes the content of an `EncryptedFile` of a message to `target`, whatever its size, without holding it in
-    /// memory. `received` counts what the homeserver sent. What is at `target` is replaced at the very end, by a file
-    /// that is whole and checked against the hash, and left alone after an error or when the future is dropped. Until
-    /// then it is a file with a random name beside it. `BrokenFile`: what the homeserver has is not what the message
-    /// tells of.
+    /// memory. `received` counts what the homeserver sent. It comes to `target` at the very end, whole and checked
+    /// against the hash; until then it is a file with a random name beside it, removed after an error or when the future
+    /// is dropped. It is an error when something is at `target` already, which stays. `BrokenFile`: what the homeserver
+    /// has is not what the message tells of.
     ///
     /// The store is asked first and keeps what `download_encrypted` would. It gives a file only as a whole, so it is
     /// not asked for one whose `size`, as the message tells it, is more than it should have.
@@ -130,7 +130,12 @@ impl BridgeClient {
                     .map_err(sdk)?;
             }
         }
-        whole.persist(target).map_err(sdk)?;
+        // It takes a place that was free: renaming without replacing is not allowed to an app on every Android.
+        fs::File::create_new(target).map_err(sdk)?;
+        whole.persist(target).map_err(|error| {
+            let _ = fs::remove_file(target);
+            sdk(error)
+        })?;
         Ok(())
     }
 
