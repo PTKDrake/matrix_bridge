@@ -122,6 +122,9 @@ pub struct StateContent {
     pub event_type: String,
     pub state_key: String,
     pub content: Value,
+    pub sender: String,
+    /// When the homeserver took it, in milliseconds.
+    pub sent_at: u64,
 }
 
 impl BridgeClient {
@@ -429,15 +432,20 @@ async fn summarize(room: &Room, request: &RoomsRequest) -> Result<RoomSummary> {
             let RawAnySyncOrStrippedState::Sync(event) = event else {
                 continue;
             };
-            let (Ok(Some(state_key)), Ok(Some(content))) =
-                (event.get_field("state_key"), event.get_field("content"))
-            else {
+            let (Ok(Some(state_key)), Ok(Some(content)), Ok(Some(sender)), Ok(Some(sent_at))) = (
+                event.get_field("state_key"),
+                event.get_field("content"),
+                event.get_field("sender"),
+                event.get_field("origin_server_ts"),
+            ) else {
                 continue;
             };
             state.push(StateContent {
                 event_type: event_type.clone(),
                 state_key,
                 content,
+                sender,
+                sent_at,
             });
         }
     }

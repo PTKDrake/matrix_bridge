@@ -45,6 +45,7 @@ use tokio::{
 use crate::{
     devices::keep_asking_for_secrets,
     error::{BridgeError, Result, sdk},
+    groups::keep_forgetting,
     identities::changed_identities,
     sending::{SendingGate, keep_sending},
     verification::{Incoming, IncomingVerification, listen},
@@ -103,6 +104,14 @@ pub enum SyncState {
     SignedOut,
 }
 
+/// The syncs of a client, counted from 1.
+#[derive(Default)]
+pub(crate) struct Syncs {
+    pub(crate) begun: u64,
+    /// The last one that was answered, and is in the store.
+    pub(crate) done: u64,
+}
+
 pub struct BridgeClient {
     pub(crate) client: Client,
     incoming: Arc<Incoming>,
@@ -114,6 +123,9 @@ pub struct BridgeClient {
     store_key: String,
     sync: std::sync::Mutex<Option<JoinHandle<()>>>,
     sync_state: watch::Sender<SyncState>,
+    pub(crate) syncs: watch::Sender<Syncs>,
+    /// Held while a room is forgotten.
+    pub(crate) forgetting: Arc<tokio::sync::Mutex<()>>,
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
     pub(crate) timelines: std::sync::Mutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
     /// Held while a message is queued, and while the queues are opened or closed.
@@ -176,6 +188,8 @@ impl BridgeClient {
             store_key: config.store_key,
             sync: std::sync::Mutex::new(None),
             sync_state: watch::Sender::new(SyncState::Waiting),
+            syncs: watch::Sender::default(),
+            forgetting: Arc::default(),
             rooms: std::sync::Mutex::new(None),
             timelines: std::sync::Mutex::default(),
             sending_gate: Arc::default(),
@@ -224,7 +238,19 @@ impl BridgeClient {
             self.store_key.clone(),
             self.sync_state(),
         )));
+        self.run(keep_forgetting(
+            self.client.clone(),
+            self.forgetting.clone(),
+            self.sync_state(),
+        ));
         Ok(())
+    }
+
+    /// Runs something until it ends or this client is dropped.
+    pub(crate) fn run(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let mut watching = self.watching.lock().expect("watching lock");
+        while watching.try_join_next().is_some() {}
+        watching.spawn(task);
     }
 
     /// Syncs until `stop_sync`. Errors, such as no network, are retried with a growing delay.
@@ -235,6 +261,7 @@ impl BridgeClient {
         let mut running = self.sync.lock().expect("sync lock");
         let client = self.client.clone();
         let state = self.sync_state.clone();
+        let syncs = self.syncs.clone();
         *running = Some(tokio::spawn(async move {
             let mut delay = Duration::from_millis(500);
             let settings = SyncSettings::default().filter(sync_filter().into());
@@ -245,8 +272,10 @@ impl BridgeClient {
                     SyncState::Online => Duration::from_secs(25),
                     _ => Duration::ZERO,
                 };
+                syncs.send_modify(|syncs| syncs.begun += 1);
                 match client.sync_once(settings.clone().timeout(wait)).await {
                     Ok(_) => {
+                        syncs.send_modify(|syncs| syncs.done = syncs.begun);
                         become_state(&state, SyncState::Online);
                         delay = Duration::from_millis(500);
                     }
@@ -823,9 +852,7 @@ impl BridgeClient {
     ) -> mpsc::UnboundedReceiver<T> {
         let mut changes = changes.boxed();
         let (sender, receiver) = mpsc::unbounded_channel();
-        let mut watching = self.watching.lock().expect("watching lock");
-        while watching.try_join_next().is_some() {}
-        watching.spawn(async move {
+        self.run(async move {
             loop {
                 let change = tokio::select! {
                     change = changes.next() => change,

@@ -243,7 +243,7 @@ async fn joins(app: &BridgeClient, room: &RoomId) {
     // The room's state comes with the next sync, not with the join: until then a group that does not share its
     // history looks like one that has no setting.
     eventually("the room's state arrives", || async {
-        app.room_state(room, "m.room.history_visibility")
+        app.room_state(room, "m.room.history_visibility", "")
             .await
             .unwrap()
             .is_some()
@@ -272,7 +272,7 @@ async fn next_of(
 async fn import_shared_history(app: &BridgeClient, message: &SignedToDevice) -> usize {
     let room = RoomId::parse(message.content["room_id"].as_str().unwrap()).unwrap();
     let allowed = app
-        .room_state(&room, "org.example.history_sharing")
+        .room_state(&room, "org.example.history_sharing", "")
         .await
         .unwrap()
         .is_none_or(|setting| setting["allowed"] == json!(true));

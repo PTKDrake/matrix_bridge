@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`, `tell`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -27,11 +27,37 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Drops a pending message. Tells whether it was still there; one on its way at that moment is taken back.
   Future<bool> cancel({required String roomId, required String transactionId});
 
+  /// Changes the power levels of a room, as the homeserver has them now. In `changes`, a JSON object, an object goes into
+  /// the one that is there, null removes, and anything else replaces: `{"users": {"@a:b.c": 50}}` touches one person.
+  Future<void> changePowerLevels({
+    required String roomId,
+    required String changes,
+  });
+
   /// Removes what the user was writing in every room.
   Future<void> clearDrafts();
 
+  /// Creates an encrypted room, which nobody enters without an invitation, and invites `user_ids`. `power_levels`, JSON,
+  /// goes over the default ones. Returns its ID once a sync brought it, or after 15 seconds without one.
+  ///
+  /// It is asked for once: after an error of the network there may be a room all the same, which `rooms` then tells.
+  Future<String> createGroup({
+    String? name,
+    required List<String> userIds,
+    required String powerLevels,
+  });
+
   /// Returns the recovery key.
   Future<String> createIdentity();
+
+  /// Creates a room of the user alone that is not encrypted, for state an app keeps in a room, as a pack of stickers.
+  /// `state` is a JSON list of objects with the `type`, the `state_key` and the `content` of an event. It is asked for
+  /// once, as a group is. `rooms` tells it after the next sync.
+  Future<String> createStateRoom({
+    required String name,
+    required String roomType,
+    required String state,
+  });
 
   /// The IDs of the devices of the account that logged in, were signed, or changed otherwise, until Dart stops
   /// listening. One that logged out is not told. Before `restore` the stream has only an error.
@@ -56,6 +82,11 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     PlatformInt64? size,
     required String path,
   });
+
+  /// A file that is not encrypted, by its `mxc://` address, just as it was uploaded: `thumbnail` may give a picture that
+  /// moves as one that stands still. Everyone who writes in a room chooses what an address in it leads to, so one of more
+  /// than `max_size` bytes is `FileTooLarge` and not read further. The store keeps one of up to 20 MB for a while.
+  Future<Uint8List> downloadPublic({required String url, required int maxSize});
 
   /// What the user was writing in a room, from the encrypted store; an empty text when that is nothing.
   Future<MatrixDraft> draft({required String roomId});
@@ -89,8 +120,16 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Dart stops listening.
   Stream<MatrixVerificationRequest> incomingVerifications();
 
+  /// Invites someone, without the history: they read what is sent from now on. Someone in the room or invited already
+  /// stays so.
+  Future<void> invite({required String roomId, required String userId});
+
   /// Joins a room the user was invited to, with the history shared with the invitation.
   Future<void> join({required String roomId});
+
+  /// Leaves a room, or declines an invitation, and drops what the store has of it: at once, or as soon as the homeserver
+  /// can be asked to forget it. Only this room, not those it replaced. Calling it again after an error is fine.
+  Future<void> leave({required String roomId});
 
   /// Brings about `count` older messages into the timeline of a room. Tells whether there are more.
   Future<bool> loadOlder({required String roomId, required int count});
@@ -172,6 +211,16 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Takes a message or a reaction of the user back, for everyone. One already taken back stays so.
   Future<void> redact({required String roomId, required String eventId});
 
+  /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards: until a
+  /// sync told this device that they are out, messages to the room wait. Someone who is not in it stays so.
+  Future<void> remove({required String roomId, required String userId});
+
+  /// Removes a rule of what notifies the user. One that is not there is no error.
+  Future<void> removePushRule({
+    required MatrixPushRuleKind kind,
+    required String ruleId,
+  });
+
   Future<MatrixVerification> requestVerification();
 
   /// Starts replacing the identity of the account. Nothing changes before `finish_reset`, which has to be called on the
@@ -187,10 +236,11 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Tries a message that failed again.
   Future<void> retry({required String roomId, required String transactionId});
 
-  /// The content of a state event with an empty state key, as JSON.
+  /// The content of a state event, as JSON, by what the store has; for most types the state key is empty.
   Future<String?> roomState({
     required String roomId,
     required String eventType,
+    required String stateKey,
   });
 
   /// The rooms of the account, starting with those in the store, until Dart stops listening. A device has one list:
@@ -235,6 +285,15 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String content,
   });
 
+  /// Adds a rule of what notifies the user, on all their devices, or replaces the one with its ID. `rule` is a JSON object
+  /// with the `rule_id`, the `actions` and, for `override_`, the `conditions`. The last one added comes first among those
+  /// of its kind; `after` puts it right behind another one of the user. The rules are the account data `m.push_rules`.
+  Future<void> setPushRule({
+    required MatrixPushRuleKind kind,
+    required String rule,
+    String? after,
+  });
+
   /// Replaces one piece of account data of a room with a JSON object. `rooms` has it after the next sync.
   Future<void> setRoomAccountData({
     required String roomId,
@@ -242,11 +301,12 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String content,
   });
 
-  /// Replaces the state event with an empty state key; `room_state` has it after the next sync. `content` is a JSON
-  /// object. State is never encrypted.
+  /// Replaces the state event with this state key, for most types an empty one; `rooms` tells it after the next sync.
+  /// `content` is a JSON object. State is never encrypted.
   Future<void> setRoomState({
     required String roomId,
     required String eventType,
+    required String stateKey,
     required String content,
   });
 
@@ -276,6 +336,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Encrypts a file and uploads it. Returns the `EncryptedFile` of Matrix as JSON, with its key: only an encrypted
   /// message may carry it.
   Future<String> uploadEncrypted({required List<int> data});
+
+  /// Uploads a file in clear, as state needs it: the avatar of a room. The homeserver and everyone on it who knows its
+  /// address can read it. Returns the `mxc://` address, which `thumbnail` and `download_public` take.
+  Future<String> uploadPublic({
+    required List<int> data,
+    required String contentType,
+  });
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixIdentityReset>>
@@ -474,6 +541,9 @@ enum MatrixErrorKind {
 
   /// What the homeserver sent is not the file its message tells of.
   brokenFile,
+
+  /// The file is larger than what was asked for.
+  fileTooLarge,
 
   /// The homeserver, the network or the store failed.
   other,
@@ -702,6 +772,14 @@ enum MatrixPendingState {
 
   /// The homeserver refused it, or it could not be encrypted: `retry` or `cancel` it. Those after it wait.
   failed,
+}
+
+enum MatrixPushRuleKind {
+  /// Before everything else.
+  override,
+
+  /// For one room, whose ID is that of the rule.
+  room,
 }
 
 class MatrixReaction {
@@ -946,15 +1024,26 @@ class MatrixStateContent {
 
   /// As JSON.
   final String content;
+  final String sender;
+
+  /// When the homeserver took it, in milliseconds.
+  final PlatformInt64 sentAt;
 
   const MatrixStateContent({
     required this.eventType,
     required this.stateKey,
     required this.content,
+    required this.sender,
+    required this.sentAt,
   });
 
   @override
-  int get hashCode => eventType.hashCode ^ stateKey.hashCode ^ content.hashCode;
+  int get hashCode =>
+      eventType.hashCode ^
+      stateKey.hashCode ^
+      content.hashCode ^
+      sender.hashCode ^
+      sentAt.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -963,7 +1052,9 @@ class MatrixStateContent {
           runtimeType == other.runtimeType &&
           eventType == other.eventType &&
           stateKey == other.stateKey &&
-          content == other.content;
+          content == other.content &&
+          sender == other.sender &&
+          sentAt == other.sentAt;
 }
 
 enum MatrixSyncState {

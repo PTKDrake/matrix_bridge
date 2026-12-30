@@ -787,12 +787,18 @@ async fn a_user_edits_pins_and_sends_at_once() {
         .expect_err("it would go in clear");
 
     let pinned = json!({ "pinned": [message] });
-    binh.set_room_state(&room_id, PINNED, &pinned)
+    binh.set_room_state(&room_id, PINNED, "", &pinned)
         .await
         .expect_err("only who made the room may pin");
-    an.set_room_state(&room_id, PINNED, &pinned).await.unwrap();
+    an.set_room_state(&room_id, PINNED, "", &pinned)
+        .await
+        .unwrap();
     eventually("the pin is known", async || {
-        binh.room_state(&room_id, PINNED).await.unwrap().as_ref() == Some(&pinned)
+        binh.room_state(&room_id, PINNED, "")
+            .await
+            .unwrap()
+            .as_ref()
+            == Some(&pinned)
     })
     .await;
 
@@ -803,6 +809,10 @@ async fn a_user_edits_pins_and_sends_at_once() {
             .await
             .is_err()
     );
-    assert!(an.set_room_state(&room_id, PINNED, &pinned).await.is_err());
+    assert!(
+        an.set_room_state(&room_id, PINNED, "", &pinned)
+            .await
+            .is_err()
+    );
     assert!(started.elapsed() < Duration::from_secs(90));
 }

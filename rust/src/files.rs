@@ -14,6 +14,7 @@ use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters},
     reqwest,
     ruma::{
+        MxcUri, OwnedMxcUri,
         api::{
             Metadata, OutgoingRequestExt, auth_scheme::SendAccessToken, client::authenticated_media,
         },
@@ -51,6 +52,58 @@ impl BridgeClient {
             .await
             .map_err(sdk)?;
         serde_json::to_value(file).map_err(sdk)
+    }
+
+    /// Uploads a file that everyone who knows its address can read, the homeserver too, as state needs it: the avatar of
+    /// a room. Returns its `mxc://` address.
+    pub async fn upload_public(&self, data: Vec<u8>, content_type: &str) -> Result<String> {
+        let content_type = content_type.parse().map_err(sdk)?;
+        let time = Duration::from_secs(60).max(Duration::from_secs(data.len() as u64 / 50_000));
+        let config = RequestConfig::new().retry_limit(2).timeout(time);
+        let media = self.client.media();
+        let uploaded = media.upload(&content_type, data, Some(config)).await;
+        Ok(uploaded.map_err(sdk)?.content_uri.to_string())
+    }
+
+    /// A file that is not encrypted, by its `mxc://` address, just as it was uploaded. Whoever chose the address chose the
+    /// file too, so one of more than `max_size` bytes is `FileTooLarge` and not read further. `BrokenFile`: that is no
+    /// address. The store keeps the file as `download_encrypted` would, but apart from what that one decrypted.
+    pub async fn download_public(&self, url: &str, max_size: u64) -> Result<Vec<u8>> {
+        let url = OwnedMxcUri::from(url);
+        url.parts().map_err(|_| BridgeError::BrokenFile)?;
+        // The store knows a file by its address only, and under that one it may have what `download_encrypted` decrypted.
+        let request = MediaRequestParameters {
+            source: MediaSource::Plain(format!("public:{url}").into()),
+            format: MediaFormat::File,
+        };
+        let media = self.client.media();
+        let cached = media.get_cached_media_content(&request).await;
+        if let Some(content) = cached.map_err(sdk)? {
+            return if content.len() as u64 > max_size {
+                Err(BridgeError::FileTooLarge)
+            } else {
+                Ok(content)
+            };
+        }
+        let answer = tokio::time::timeout(STALL_TIME, self.ask_for(&url)).await;
+        let mut answer = answer.map_err(sdk)??;
+        let mut content = Vec::new();
+        while let Some(chunk) = tokio::time::timeout(STALL_TIME, answer.chunk())
+            .await
+            .map_err(sdk)?
+            .map_err(sdk)?
+        {
+            if (content.len() + chunk.len()) as u64 > max_size {
+                return Err(BridgeError::FileTooLarge);
+            }
+            content.extend_from_slice(&chunk);
+        }
+        let store = self.client.media_store().lock().await.map_err(sdk)?;
+        store
+            .add_media_content(&request, content.clone(), IgnoreMediaRetentionPolicy::No)
+            .await
+            .map_err(sdk)?;
+        Ok(content)
     }
 
     /// The content of an `EncryptedFile` of a message. The store keeps one of up to 20 MB, encrypted as everything in
@@ -147,7 +200,7 @@ impl BridgeClient {
         received: &AtomicU64,
     ) -> Result<NamedTempFile> {
         // The whole of it may take long, but not the wait for the next bytes.
-        let answer = tokio::time::timeout(STALL_TIME, self.ask_for(file)).await;
+        let answer = tokio::time::timeout(STALL_TIME, self.ask_for(&file.url)).await;
         let mut answer = answer.map_err(sdk)??;
 
         let (chunks, from_chunks) = mpsc::channel(4);
@@ -190,7 +243,7 @@ impl BridgeClient {
     }
 
     /// Asks for a file where the SDK would, which gives an answer only as a whole.
-    async fn ask_for(&self, file: &EncryptedFile) -> Result<reqwest::Response> {
+    async fn ask_for(&self, url: &MxcUri) -> Result<reqwest::Response> {
         let versions = self.client.supported_versions().await.map_err(sdk)?;
         let homeserver = self.client.homeserver();
         let token = self
@@ -200,7 +253,7 @@ impl BridgeClient {
         let request = if authenticated_media::get_content::v1::Request::PATH_BUILDER
             .is_supported(&versions)
         {
-            authenticated_media::get_content::v1::Request::from_uri(&file.url)
+            authenticated_media::get_content::v1::Request::from_uri(url)
                 .map_err(|_| BridgeError::BrokenFile)?
                 .try_into_http_request::<Vec<u8>>(
                     homeserver.as_str(),
@@ -209,7 +262,7 @@ impl BridgeClient {
                 )
         } else {
             #[allow(deprecated)]
-            matrix_sdk::ruma::api::client::media::get_content::v3::Request::from_url(&file.url)
+            matrix_sdk::ruma::api::client::media::get_content::v3::Request::from_url(url)
                 .map_err(|_| BridgeError::BrokenFile)?
                 .try_into_http_request::<Vec<u8>>(
                     homeserver.as_str(),

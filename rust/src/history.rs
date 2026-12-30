@@ -130,8 +130,13 @@ impl BridgeClient {
         Ok(())
     }
 
-    /// The content of a state event of a joined room, with an empty state key.
-    pub async fn room_state(&self, room_id: &RoomId, event_type: &str) -> Result<Option<Value>> {
+    /// The content of a state event of a joined room, for most types with an empty state key, by what the store has.
+    pub async fn room_state(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+        state_key: &str,
+    ) -> Result<Option<Value>> {
         let room = self
             .client
             .get_room(room_id)
@@ -141,7 +146,7 @@ impl BridgeClient {
         }
         Ok(
             match room
-                .get_state_event(StateEventType::from(event_type), "")
+                .get_state_event(StateEventType::from(event_type), state_key)
                 .await
                 .map_err(sdk)?
             {

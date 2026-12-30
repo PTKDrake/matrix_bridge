@@ -46,6 +46,8 @@ pub enum BridgeError {
     WrongRecoveryKey,
     #[error("the file is not the one its message tells of")]
     BrokenFile,
+    #[error("the file is larger than what was asked for")]
+    FileTooLarge,
     #[error("the homeserver asked for an authentication this library does not know")]
     UnsupportedAuth,
     #[error(transparent)]

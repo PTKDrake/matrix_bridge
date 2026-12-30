@@ -16,9 +16,9 @@ use tokio::{runtime::Handle, sync::mpsc::UnboundedReceiver};
 
 use crate::{
     AccountDevice, BridgeClient, BridgeError, ClientConfig, Draft, FileThumbnail, IdentityReset,
-    IncomingVerification, Message, OutgoingFile, PendingMessage, PendingState, QrFlow, RoomSummary,
-    RoomsRequest, RoomsUpdate, Session, SyncState, TimelineItem, TimelineUpdate, VerificationFlow,
-    frb_generated::StreamSink,
+    IncomingVerification, Message, OutgoingFile, PendingMessage, PendingState, PushRuleKind,
+    QrFlow, RoomSummary, RoomsRequest, RoomsUpdate, Session, SyncState, TimelineItem,
+    TimelineUpdate, VerificationFlow, frb_generated::StreamSink,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,8 @@ pub enum MatrixErrorKind {
     UnsupportedAuth,
     /// What the homeserver sent is not the file its message tells of.
     BrokenFile,
+    /// The file is larger than what was asked for.
+    FileTooLarge,
     /// The homeserver, the network or the store failed.
     Other,
 }
@@ -102,6 +104,7 @@ impl From<BridgeError> for MatrixException {
             BridgeError::WrongRecoveryKey => MatrixErrorKind::WrongRecoveryKey,
             BridgeError::UnsupportedAuth => MatrixErrorKind::UnsupportedAuth,
             BridgeError::BrokenFile => MatrixErrorKind::BrokenFile,
+            BridgeError::FileTooLarge => MatrixErrorKind::FileTooLarge,
             BridgeError::Sdk(_) => MatrixErrorKind::Other,
         };
         Self {
@@ -474,12 +477,90 @@ impl MatrixDevice {
             .to_string())
     }
 
-    /// The content of a state event with an empty state key, as JSON.
-    pub async fn room_state(&self, room_id: String, event_type: String) -> Answer<Option<String>> {
+    /// Creates an encrypted room, which nobody enters without an invitation, and invites `user_ids`. `power_levels`, JSON,
+    /// goes over the default ones. Returns its ID once a sync brought it, or after 15 seconds without one.
+    ///
+    /// It is asked for once: after an error of the network there may be a room all the same, which `rooms` then tells.
+    pub async fn create_group(
+        &self,
+        name: Option<String>,
+        user_ids: Vec<String>,
+        power_levels: String,
+    ) -> Answer<String> {
+        let user_ids = user_ids
+            .into_iter()
+            .map(|user_id| UserId::parse(user_id).map_err(invalid))
+            .collect::<Answer<Vec<_>>>()?;
+        let power_levels = serde_json::from_str(&power_levels).map_err(invalid)?;
+        Ok(self
+            .client()
+            .create_group(name.as_deref(), user_ids, &power_levels)
+            .await?
+            .to_string())
+    }
+
+    /// Creates a room of the user alone that is not encrypted, for state an app keeps in a room, as a pack of stickers.
+    /// `state` is a JSON list of objects with the `type`, the `state_key` and the `content` of an event. It is asked for
+    /// once, as a group is. `rooms` tells it after the next sync.
+    pub async fn create_state_room(
+        &self,
+        name: String,
+        room_type: String,
+        state: String,
+    ) -> Answer<String> {
+        let state = serde_json::from_str(&state).map_err(invalid)?;
+        Ok(self
+            .client()
+            .create_state_room(&name, &room_type, state)
+            .await?
+            .to_string())
+    }
+
+    /// Invites someone, without the history: they read what is sent from now on. Someone in the room or invited already
+    /// stays so.
+    pub async fn invite(&self, room_id: String, user_id: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let user_id = UserId::parse(user_id).map_err(invalid)?;
+        Ok(self.client().invite(&room_id, &user_id).await?)
+    }
+
+    /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards: until a
+    /// sync told this device that they are out, messages to the room wait. Someone who is not in it stays so.
+    pub async fn remove(&self, room_id: String, user_id: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let user_id = UserId::parse(user_id).map_err(invalid)?;
+        Ok(self.client().remove(&room_id, &user_id).await?)
+    }
+
+    /// Leaves a room, or declines an invitation, and drops what the store has of it: at once, or as soon as the homeserver
+    /// can be asked to forget it. Only this room, not those it replaced. Calling it again after an error is fine.
+    pub async fn leave(&self, room_id: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self.client().leave(&room_id).await?)
+    }
+
+    /// Changes the power levels of a room, as the homeserver has them now. In `changes`, a JSON object, an object goes into
+    /// the one that is there, null removes, and anything else replaces: `{"users": {"@a:b.c": 50}}` touches one person.
+    pub async fn change_power_levels(&self, room_id: String, changes: String) -> Answer<()> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let changes = serde_json::from_str(&changes).map_err(invalid)?;
+        Ok(self
+            .client()
+            .change_power_levels(&room_id, &changes)
+            .await?)
+    }
+
+    /// The content of a state event, as JSON, by what the store has; for most types the state key is empty.
+    pub async fn room_state(
+        &self,
+        room_id: String,
+        event_type: String,
+        state_key: String,
+    ) -> Answer<Option<String>> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         Ok(self
             .client()
-            .room_state(&room_id, &event_type)
+            .room_state(&room_id, &event_type, &state_key)
             .await?
             .map(|content| content.to_string()))
     }
@@ -576,19 +657,20 @@ impl MatrixDevice {
             .await?)
     }
 
-    /// Replaces the state event with an empty state key; `room_state` has it after the next sync. `content` is a JSON
-    /// object. State is never encrypted.
+    /// Replaces the state event with this state key, for most types an empty one; `rooms` tells it after the next sync.
+    /// `content` is a JSON object. State is never encrypted.
     pub async fn set_room_state(
         &self,
         room_id: String,
         event_type: String,
+        state_key: String,
         content: String,
     ) -> Answer<()> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         let content = serde_json::from_str(&content).map_err(invalid)?;
         Ok(self
             .client()
-            .set_room_state(&room_id, &event_type, &content)
+            .set_room_state(&room_id, &event_type, &state_key, &content)
             .await?)
     }
 
@@ -665,6 +747,43 @@ impl MatrixDevice {
     /// homeserver. The store keeps it.
     pub async fn thumbnail(&self, url: String, size: u32) -> Answer<Vec<u8>> {
         Ok(self.client().thumbnail(&url, size).await?)
+    }
+
+    /// Adds a rule of what notifies the user, on all their devices, or replaces the one with its ID. `rule` is a JSON object
+    /// with the `rule_id`, the `actions` and, for `override_`, the `conditions`. The last one added comes first among those
+    /// of its kind; `after` puts it right behind another one of the user. The rules are the account data `m.push_rules`.
+    pub async fn set_push_rule(
+        &self,
+        kind: MatrixPushRuleKind,
+        rule: String,
+        after: Option<String>,
+    ) -> Answer<()> {
+        let rule = serde_json::from_str(&rule).map_err(invalid)?;
+        Ok(self
+            .client()
+            .set_push_rule(kind.into(), &rule, after.as_deref())
+            .await?)
+    }
+
+    /// Removes a rule of what notifies the user. One that is not there is no error.
+    pub async fn remove_push_rule(&self, kind: MatrixPushRuleKind, rule_id: String) -> Answer<()> {
+        Ok(self
+            .client()
+            .remove_push_rule(kind.into(), &rule_id)
+            .await?)
+    }
+
+    /// Uploads a file in clear, as state needs it: the avatar of a room. The homeserver and everyone on it who knows its
+    /// address can read it. Returns the `mxc://` address, which `thumbnail` and `download_public` take.
+    pub async fn upload_public(&self, data: Vec<u8>, content_type: String) -> Answer<String> {
+        Ok(self.client().upload_public(data, &content_type).await?)
+    }
+
+    /// A file that is not encrypted, by its `mxc://` address, just as it was uploaded: `thumbnail` may give a picture that
+    /// moves as one that stands still. Everyone who writes in a room chooses what an address in it leads to, so one of more
+    /// than `max_size` bytes is `FileTooLarge` and not read further. The store keeps one of up to 20 MB for a while.
+    pub async fn download_public(&self, url: String, max_size: u32) -> Answer<Vec<u8>> {
+        Ok(self.client().download_public(&url, max_size.into()).await?)
     }
 
     /// Encrypts a file and uploads it. Returns the `EncryptedFile` of Matrix as JSON, with its key: only an encrypted
@@ -916,6 +1035,23 @@ pub enum MatrixSyncState {
     SignedOut,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixPushRuleKind {
+    /// Before everything else.
+    Override,
+    /// For one room, whose ID is that of the rule.
+    Room,
+}
+
+impl From<MatrixPushRuleKind> for PushRuleKind {
+    fn from(kind: MatrixPushRuleKind) -> Self {
+        match kind {
+            MatrixPushRuleKind::Override => Self::Override,
+            MatrixPushRuleKind::Room => Self::Room,
+        }
+    }
+}
+
 /// What an app wants to know of each room beside what every Matrix room has.
 #[derive(Debug, Clone)]
 pub struct MatrixRoomsRequest {
@@ -996,6 +1132,9 @@ pub struct MatrixStateContent {
     pub state_key: String,
     /// As JSON.
     pub content: String,
+    pub sender: String,
+    /// When the homeserver took it, in milliseconds.
+    pub sent_at: i64,
 }
 
 fn json_by_type(content: BTreeMap<String, serde_json::Value>) -> HashMap<String, String> {
@@ -1054,6 +1193,8 @@ impl From<RoomSummary> for MatrixRoomSummary {
                     event_type: state.event_type,
                     state_key: state.state_key,
                     content: state.content.to_string(),
+                    sender: state.sender,
+                    sent_at: state.sent_at.cast_signed(),
                 })
                 .collect(),
             account_data: json_by_type(room.account_data),
