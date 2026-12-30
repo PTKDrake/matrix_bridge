@@ -1,18 +1,22 @@
 //! Conversations of several people: starting one, who is in it, and what they may do.
 //!
 //! What changes who is in a room answers once a sync told this device of it, as only then do the keys of the next message
-//! go to the right people. When none does in time it answers all the same: the homeserver has done it.
+//! go to the right people. When none does in time it answers all the same, as the homeserver has done it, and what is sent
+//! in the room waits until a sync did.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use matrix_sdk::{
-    RoomState,
+    Client, RoomState,
     config::RequestConfig,
     ruma::{
         OwnedRoomId, OwnedUserId, RoomId, UserId,
         api::{
             client::{
-                membership::invite_user::v3 as invite_user,
+                membership::{
+                    invite_user::v3 as invite_user, kick_user::v3 as kick_user,
+                    leave_room::v3 as leave_room,
+                },
                 room::create_room::v3 as create_room,
                 state::{get_state_event_for_key, send_state_event},
             },
@@ -30,18 +34,27 @@ use matrix_sdk::{
     },
 };
 use serde_json::Value;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::{
+    sync::{Mutex, broadcast::error::RecvError, oneshot, watch},
+    time::{sleep, timeout},
+};
 
 use crate::{
-    BridgeClient,
+    BridgeClient, SyncState,
     actions::soon,
+    client::Syncs,
     error::{BridgeError, Result, sdk},
+    sending::ClosedQueue,
 };
 
 /// How long a change waits for the sync that tells of it.
 const ECHO_TIMEOUT: Duration = Duration::from_secs(15);
 /// The homeserver writes an event for everyone invited before it answers.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a room the user left stays after the homeserver could not be asked to forget it.
+const FORGET_AGAIN: Duration = Duration::from_secs(60);
+/// In the store, with the ID of a room: the user left it, and it is still to be forgotten.
+const FORGETTING: &str = "matrix_bridge.forgetting.";
 
 impl BridgeClient {
     /// Creates an encrypted room and invites `user_ids` into it, with `power_levels` over the default ones. Nobody
@@ -76,8 +89,21 @@ impl BridgeClient {
         ];
         let room_id = self.create_once(request).await?;
         // One who declined already has a membership too.
-        self.echo(&room_id, &user_ids, |membership| membership.is_some())
-            .await?;
+        let told = async {
+            let mut updates = self.client.subscribe_to_all_room_updates();
+            while !knows(&self.client, &room_id, &user_ids, |membership| {
+                membership.is_some()
+            })
+            .await?
+            {
+                if let Err(RecvError::Closed) = updates.recv().await {
+                    return Err(BridgeError::UnknownRoom);
+                }
+            }
+            Ok(())
+        };
+        // Before a sync brings the room, nothing can be sent in it.
+        timeout(ECHO_TIMEOUT, told).await.unwrap_or(Ok(()))?;
         Ok(room_id)
     }
 
@@ -119,40 +145,113 @@ impl BridgeClient {
                 user_id.to_owned(),
             )),
         );
-        let sent = self.client.send(request).with_request_config(soon()).await;
-        if let Err(error) = sent {
-            self.unless(room_id, user_id, true, error.into()).await?;
-        }
-        self.echo(room_id, &[user_id.to_owned()], is_active).await
+        let client = self.client.clone();
+        let asked = async move {
+            let sent = client.send(request).with_request_config(soon()).await;
+            sent.map(|_| ())
+        };
+        self.change_membership(room_id, user_id, true, asked).await
     }
 
     /// Removes someone from the room, or takes their invitation back. Someone who is not in it stays so.
     pub async fn remove(&self, room_id: &RoomId, user_id: &UserId) -> Result<()> {
-        let removed = self.room(room_id)?.kick_user(user_id, None).await;
-        if let Err(error) = removed {
-            self.unless(room_id, user_id, false, error).await?;
-        }
-        self.echo(room_id, &[user_id.to_owned()], |membership| {
-            !is_active(membership)
-        })
-        .await
+        let request = kick_user::Request::new(room_id.to_owned(), user_id.to_owned());
+        let client = self.client.clone();
+        let asked = async move {
+            let sent = client.send(request).with_request_config(soon()).await;
+            sent.map(|_| ())
+        };
+        self.change_membership(room_id, user_id, false, asked).await
     }
 
-    /// Leaves a room, or declines an invitation, and drops what the store has of it. Calling it again after an error is
-    /// fine.
+    /// Asks the homeserver to let someone in or out. From before that until a sync told this device, nothing is encrypted
+    /// for the room, also when this future is dropped or the answer is lost: the keys would go by who was in it before.
+    async fn change_membership(
+        &self,
+        room_id: &RoomId,
+        user_id: &UserId,
+        is_in: bool,
+        asked: impl Future<Output = matrix_sdk::HttpResult<()>> + Send + 'static,
+    ) -> Result<()> {
+        let room = self.room(room_id)?;
+        let closed = ClosedQueue::new(self, room).await;
+        // The store can say so because it has not heard yet, and then only a whole sync tells that it has.
+        let says_so = has(&self.client, room_id, &[user_id.to_owned()], is_in).await?;
+        if says_so && is_member(&self.client, room_id, user_id).await? == is_in {
+            return Ok(());
+        }
+        let (client, syncs) = (self.client.clone(), self.syncs.subscribe());
+        let (room_id, user_ids) = (room_id.to_owned(), [user_id.to_owned()]);
+        let (answer, answered) = oneshot::channel();
+        let (tell, told) = oneshot::channel();
+        self.run(async move {
+            let result = match asked.await {
+                Err(error) if error.client_api_error_kind().is_some() => {
+                    // Perhaps an attempt before did it, and its answer was lost.
+                    let is_done = is_member(&client, &room_id, &user_ids[0]).await;
+                    if !is_done.is_ok_and(|is_member| is_member == is_in) {
+                        let _ = answer.send(Err(sdk(error)));
+                        return;
+                    }
+                    Ok(())
+                }
+                asked => asked.map_err(sdk),
+            };
+            let _ = answer.send(result);
+            tokio::select! {
+                () = next_sync(syncs) => {}
+                Ok(()) = echo(&client, &room_id, &user_ids, is_in), if !says_so => {}
+            }
+            closed.open().await;
+            let _ = tell.send(());
+        });
+        answered.await.map_err(sdk)??;
+        let _ = timeout(ECHO_TIMEOUT, told).await;
+        Ok(())
+    }
+
+    /// Leaves a room, or declines an invitation, and drops what the store has of it: at once, or when the homeserver could
+    /// not be asked to forget it as soon as it can, also after the app was closed. Only this room, not those it replaced.
+    /// Calling it again after an error is fine.
     pub async fn leave(&self, room_id: &RoomId) -> Result<()> {
         let room = self.room(room_id)?;
-        room.leave().await.map_err(sdk)?;
-        // The user is out either way; what stays in the store is a room that is not told of.
-        let _ = room.forget().await;
+        let store = self.client.state_store();
+        store
+            .set_custom_value_no_read(&forgetting(room_id), vec![1])
+            .await
+            .map_err(sdk)?;
+        if room.state() != RoomState::Left {
+            // The SDK's own way leaves every room before this one too.
+            let request = leave_room::Request::new(room_id.to_owned());
+            let left = self.client.send(request).with_request_config(soon()).await;
+            match left {
+                // Whoever is not in the room any more may not leave it.
+                Err(error)
+                    if !matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) =>
+                {
+                    return Err(sdk(error));
+                }
+                _ => {}
+            }
+        }
+        // The user is out either way, and `keep_forgetting` goes on with what does not succeed here.
+        let forgotten = async {
+            let mut updates = self.client.subscribe_to_all_room_updates();
+            while room.state() != RoomState::Left {
+                if let Err(RecvError::Closed) = updates.recv().await {
+                    return;
+                }
+            }
+            forget(&self.client, &self.forgetting, room_id).await;
+        };
+        let _ = timeout(ECHO_TIMEOUT, forgotten).await;
         Ok(())
     }
 
     /// Changes the power levels of a room, as the homeserver has them now: an object in `changes` goes into the one that
     /// is there, null removes, and anything else replaces.
     pub async fn change_power_levels(&self, room_id: &RoomId, changes: &Value) -> Result<()> {
-        let before = self
-            .state_now(room_id, StateEventType::RoomPowerLevels, "")
+        let before = state_now(&self.client, room_id, StateEventType::RoomPowerLevels, "")
             .await?
             .unwrap_or_else(|| Value::Object(Default::default()));
         let mut levels = before.clone();
@@ -173,99 +272,160 @@ impl BridgeClient {
             .map_err(sdk)?;
         Ok(())
     }
+}
 
-    /// Whether what the homeserver refused was done already, as by an attempt whose answer was lost.
-    async fn unless(
-        &self,
-        room_id: &RoomId,
-        user_id: &UserId,
-        is_in: bool,
-        error: matrix_sdk::Error,
-    ) -> Result<()> {
-        if error.client_api_error_kind().is_none() {
-            return Err(sdk(error));
-        }
-        let member = self
-            .state_now(room_id, StateEventType::RoomMember, user_id.as_str())
-            .await;
-        let Ok(member) = member else {
-            return Err(sdk(error));
-        };
-        let membership = member.and_then(|content| {
-            let membership = content["membership"].as_str()?;
-            Some(MembershipState::from(membership))
-        });
-        if is_active(membership.as_ref()) == is_in {
-            Ok(())
-        } else {
-            Err(sdk(error))
-        }
-    }
-
-    /// The content of a state event as the homeserver has it now: the store can be behind.
-    async fn state_now(
-        &self,
-        room_id: &RoomId,
-        event_type: StateEventType,
-        state_key: &str,
-    ) -> Result<Option<Value>> {
-        let request = get_state_event_for_key::v3::Request::new(
-            room_id.to_owned(),
-            event_type,
-            state_key.to_owned(),
-        );
-        match self.client.send(request).with_request_config(soon()).await {
-            Ok(answer) => serde_json::from_str(answer.event_or_content.get())
-                .map(Some)
-                .map_err(sdk),
-            Err(error) if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) => {
-                Ok(None)
+/// Forgets the rooms the user left while the homeserver could not be asked, once it can.
+pub(crate) async fn keep_forgetting(
+    client: Client,
+    lock: Arc<Mutex<()>>,
+    mut sync_state: watch::Receiver<SyncState>,
+) {
+    let mut updates = client.subscribe_to_all_room_updates();
+    loop {
+        let is_online = *sync_state.borrow_and_update() == SyncState::Online;
+        let mut is_done = true;
+        if is_online {
+            for room in client.left_rooms() {
+                is_done &= forget(&client, &lock, room.room_id()).await;
             }
-            Err(error) => Err(sdk(error)),
+        }
+        loop {
+            tokio::select! {
+                changed = sync_state.changed() => match changed {
+                    Ok(()) => break,
+                    Err(_) => return,
+                },
+                update = updates.recv() => match update {
+                    Ok(update) if update.left.is_empty() => {}
+                    Err(RecvError::Closed) => return,
+                    _ => break,
+                },
+                () = sleep(FORGET_AGAIN), if !is_done => break,
+            }
         }
     }
+}
 
-    /// Waits until the store has the memberships of a change, in a room it knows, or for `ECHO_TIMEOUT`.
-    async fn echo(
-        &self,
-        room_id: &RoomId,
-        user_ids: &[OwnedUserId],
-        is_done: fn(Option<&MembershipState>) -> bool,
-    ) -> Result<()> {
-        let mut updates = self.client.subscribe_to_all_room_updates();
-        let told = async {
-            while !self.has(room_id, user_ids, is_done).await? {
-                if let Err(RecvError::Closed) = updates.recv().await {
-                    return Err(BridgeError::UnknownRoom);
-                }
-            }
-            Ok(())
-        };
-        tokio::time::timeout(ECHO_TIMEOUT, told)
-            .await
-            .unwrap_or(Ok(()))
+/// Drops what the homeserver and the store have of a room the user left with `leave`. False when that is still to be done.
+async fn forget(client: &Client, lock: &Mutex<()>, room_id: &RoomId) -> bool {
+    // One at a time: the homeserver refuses to forget a room twice.
+    let _one = lock.lock().await;
+    let (store, key) = (client.state_store(), forgetting(room_id));
+    match store.get_custom_value(&key).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return true,
+        Err(_) => return false,
     }
+    if let Some(room) = client.get_room(room_id)
+        && room.forget().await.is_err()
+    {
+        return false;
+    }
+    store.remove_custom_value(&key).await.is_ok()
+}
 
-    async fn has(
-        &self,
-        room_id: &RoomId,
-        user_ids: &[OwnedUserId],
-        is_done: fn(Option<&MembershipState>) -> bool,
-    ) -> Result<bool> {
-        let Some(room) = self.client.get_room(room_id) else {
+fn forgetting(room_id: &RoomId) -> Vec<u8> {
+    format!("{FORGETTING}{room_id}").into_bytes()
+}
+
+/// Waits for a sync that began after this was called, and is through: it brings everything there was until now.
+async fn next_sync(mut syncs: watch::Receiver<Syncs>) {
+    let begun = syncs.borrow().begun;
+    if syncs.wait_for(|syncs| syncs.done > begun).await.is_err() {
+        // The client is closing.
+        std::future::pending().await
+    }
+}
+
+/// The content of a state event as the homeserver has it now: the store can be behind.
+async fn state_now(
+    client: &Client,
+    room_id: &RoomId,
+    event_type: StateEventType,
+    state_key: &str,
+) -> Result<Option<Value>> {
+    let request = get_state_event_for_key::v3::Request::new(
+        room_id.to_owned(),
+        event_type,
+        state_key.to_owned(),
+    );
+    match client.send(request).with_request_config(soon()).await {
+        Ok(answer) => serde_json::from_str(answer.event_or_content.get())
+            .map(Some)
+            .map_err(sdk),
+        Err(error) if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) => {
+            Ok(None)
+        }
+        Err(error) => Err(sdk(error)),
+    }
+}
+
+/// Whether someone is in the room or invited, as the homeserver has it now.
+async fn is_member(client: &Client, room_id: &RoomId, user_id: &UserId) -> Result<bool> {
+    let member = state_now(
+        client,
+        room_id,
+        StateEventType::RoomMember,
+        user_id.as_str(),
+    )
+    .await?;
+    let membership = member
+        .as_ref()
+        .and_then(|content| content["membership"].as_str())
+        .map(MembershipState::from);
+    Ok(is_active(membership.as_ref()))
+}
+
+/// Waits until the store knows that they are in the room, or not.
+async fn echo(
+    client: &Client,
+    room_id: &RoomId,
+    user_ids: &[OwnedUserId],
+    is_in: bool,
+) -> Result<()> {
+    let mut updates = client.subscribe_to_all_room_updates();
+    while !has(client, room_id, user_ids, is_in).await? {
+        if let Err(RecvError::Closed) = updates.recv().await {
+            return Err(BridgeError::UnknownRoom);
+        }
+    }
+    Ok(())
+}
+
+async fn has(
+    client: &Client,
+    room_id: &RoomId,
+    user_ids: &[OwnedUserId],
+    is_in: bool,
+) -> Result<bool> {
+    let is_done: fn(Option<&MembershipState>) -> bool = if is_in {
+        is_active
+    } else {
+        |membership| !is_active(membership)
+    };
+    knows(client, room_id, user_ids, is_done).await
+}
+
+/// Whether the store has the room with these memberships.
+async fn knows(
+    client: &Client,
+    room_id: &RoomId,
+    user_ids: &[OwnedUserId],
+    is_done: fn(Option<&MembershipState>) -> bool,
+) -> Result<bool> {
+    let Some(room) = client.get_room(room_id) else {
+        return Ok(false);
+    };
+    if room.state() != RoomState::Joined || room.encryption_state().is_unknown() {
+        return Ok(false);
+    }
+    for user_id in user_ids {
+        let member = room.get_member_no_sync(user_id).await.map_err(sdk)?;
+        if !is_done(member.as_ref().map(|member| member.membership())) {
             return Ok(false);
-        };
-        if room.state() != RoomState::Joined || room.encryption_state().is_unknown() {
-            return Ok(false);
         }
-        for user_id in user_ids {
-            let member = room.get_member_no_sync(user_id).await.map_err(sdk)?;
-            if !is_done(member.as_ref().map(|member| member.membership())) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
+    Ok(true)
 }
 
 fn is_active(membership: Option<&MembershipState>) -> bool {
@@ -276,10 +436,14 @@ fn is_active(membership: Option<&MembershipState>) -> bool {
 }
 
 fn merge(value: &mut Value, changes: &Value) {
-    let (Value::Object(value), Value::Object(changes)) = (&mut *value, changes) else {
+    let Value::Object(changes) = changes else {
         *value = changes.clone();
         return;
     };
+    if !value.is_object() {
+        *value = Value::Object(Default::default());
+    }
+    let Value::Object(value) = value else { return };
     for (key, change) in changes {
         if change.is_null() {
             value.remove(key);

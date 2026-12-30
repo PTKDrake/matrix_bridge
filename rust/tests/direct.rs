@@ -213,7 +213,7 @@ async fn a_room_that_lost_its_alias_is_given_up() {
         room_id.unwrap().room_id
     });
     assert!(matches!(opened, Err(BridgeError::UnknownRoom)));
-    assert_eq!(state(&an, &lost), Some(RoomState::Left));
+    assert_eq!(state(&an, &lost), None);
     let room_id = open(&an, &binh, "dm_an_binh").await.unwrap();
     assert_ne!(room_id, lost);
     eventually("only the invitation to the second is left", || async {
@@ -366,7 +366,7 @@ async fn nobody_stays_in_a_room_the_other_person_left() {
         open(&binh, &an, "dm_an_binh").await,
         Err(BridgeError::PeerNotInRoom)
     ));
-    assert_eq!(state(&binh, &room_id), Some(RoomState::Left));
+    assert_eq!(state(&binh, &room_id), None);
 
     // The alias no longer leads to it, so they can start anew.
     let again = open(&binh, &an, "dm_an_binh").await.unwrap();

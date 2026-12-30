@@ -6826,8 +6826,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
   Future<void> join({required String roomId}) =>
       RustLib.instance.api.crateApiMatrixDeviceJoin(that: this, roomId: roomId);
 
-  /// Leaves a room, or declines an invitation, and drops what the store has of it. Calling it again after an error is
-  /// fine.
+  /// Leaves a room, or declines an invitation, and drops what the store has of it: at once, or as soon as the homeserver
+  /// can be asked to forget it. Only this room, not those it replaced. Calling it again after an error is fine.
   Future<void> leave({required String roomId}) => RustLib.instance.api
       .crateApiMatrixDeviceLeave(that: this, roomId: roomId);
 
@@ -6952,8 +6952,8 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
         eventId: eventId,
       );
 
-  /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards.
-  /// Someone who is not in it stays so.
+  /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards: until a
+  /// sync told this device that they are out, messages to the room wait. Someone who is not in it stays so.
   Future<void> remove({required String roomId, required String userId}) =>
       RustLib.instance.api.crateApiMatrixDeviceRemove(
         that: this,

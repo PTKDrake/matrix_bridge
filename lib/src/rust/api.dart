@@ -122,8 +122,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Joins a room the user was invited to, with the history shared with the invitation.
   Future<void> join({required String roomId});
 
-  /// Leaves a room, or declines an invitation, and drops what the store has of it. Calling it again after an error is
-  /// fine.
+  /// Leaves a room, or declines an invitation, and drops what the store has of it: at once, or as soon as the homeserver
+  /// can be asked to forget it. Only this room, not those it replaced. Calling it again after an error is fine.
   Future<void> leave({required String roomId});
 
   /// Brings about `count` older messages into the timeline of a room. Tells whether there are more.
@@ -206,8 +206,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Takes a message or a reaction of the user back, for everyone. One already taken back stays so.
   Future<void> redact({required String roomId, required String eventId});
 
-  /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards.
-  /// Someone who is not in it stays so.
+  /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards: until a
+  /// sync told this device that they are out, messages to the room wait. Someone who is not in it stays so.
   Future<void> remove({required String roomId, required String userId});
 
   /// Removes a rule of what notifies the user. One that is not there is no error.

@@ -132,11 +132,69 @@ pub(crate) struct SendingGate {
     is_open: bool,
     /// The rooms where something is sent past the queue.
     held: HashSet<OwnedRoomId>,
+    /// How many changes of who is in a room this device waits to hear of.
+    changing: HashMap<OwnedRoomId, usize>,
 }
 
 impl SendingGate {
     pub(crate) fn may_open(&self, room_id: &RoomId) -> bool {
-        self.is_open && !self.held.contains(room_id)
+        self.is_open && !self.held.contains(room_id) && !self.changing.contains_key(room_id)
+    }
+}
+
+/// Keeps anything from being encrypted for a room while the store may not know who is in it. Dropping it ends that, as
+/// `open` does.
+pub(crate) struct ClosedQueue {
+    room: Option<Room>,
+    gate: Arc<Mutex<SendingGate>>,
+    sync_state: watch::Receiver<SyncState>,
+    runtime: Handle,
+}
+
+impl ClosedQueue {
+    /// What is being sent at this moment still goes.
+    pub(crate) async fn new(client: &BridgeClient, room: Room) -> Self {
+        let mut gate = client.sending_gate.lock().await;
+        *gate.changing.entry(room.room_id().to_owned()).or_default() += 1;
+        room.send_queue().set_enabled(false);
+        Self {
+            room: Some(room),
+            gate: client.sending_gate.clone(),
+            sync_state: client.sync_state(),
+            runtime: Handle::current(),
+        }
+    }
+
+    pub(crate) async fn open(mut self) {
+        if let Some(room) = self.room.take() {
+            Self::reopen(room, self.gate.clone(), self.sync_state.clone()).await;
+        }
+    }
+
+    async fn reopen(
+        room: Room,
+        gate: Arc<Mutex<SendingGate>>,
+        sync_state: watch::Receiver<SyncState>,
+    ) {
+        let mut gate = gate.lock().await;
+        if let Some(changes) = gate.changing.get_mut(room.room_id()) {
+            *changes -= 1;
+            if *changes == 0 {
+                gate.changing.remove(room.room_id());
+            }
+        }
+        let is_online = *sync_state.borrow() == SyncState::Online;
+        // When this fails, `keep_sending` looks at the queue again.
+        let _ = update_queue(&room, is_online && gate.may_open(room.room_id())).await;
+    }
+}
+
+impl Drop for ClosedQueue {
+    fn drop(&mut self) {
+        if let Some(room) = self.room.take() {
+            let (gate, sync_state) = (self.gate.clone(), self.sync_state.clone());
+            self.runtime.spawn(Self::reopen(room, gate, sync_state));
+        }
     }
 }
 
@@ -395,6 +453,8 @@ impl BridgeClient {
             runtime: Handle::current(),
         };
         let sent = timeout_at(deadline, async {
+            let known = tokio::time::timeout(ONLINE_TIME, self.knows_members(room_id)).await;
+            known.map_err(|_| BridgeError::SyncTimeout)?;
             self.hold_queue(room_id).await?;
             if !self.knows_identities_now().await {
                 return Err(BridgeError::SyncTimeout);
@@ -402,6 +462,19 @@ impl BridgeClient {
             send.await
         });
         sent.await.map_err(sdk).flatten()
+    }
+
+    /// Waits until this device heard of every change of who is in the room that it made.
+    async fn knows_members(&self, room_id: &RoomId) {
+        while self
+            .sending_gate
+            .lock()
+            .await
+            .changing
+            .contains_key(room_id)
+        {
+            tokio::time::sleep(POLL).await;
+        }
     }
 
     /// Closes the queue of a room between two of its messages.

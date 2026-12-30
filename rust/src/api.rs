@@ -521,16 +521,16 @@ impl MatrixDevice {
         Ok(self.client().invite(&room_id, &user_id).await?)
     }
 
-    /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards.
-    /// Someone who is not in it stays so.
+    /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards: until a
+    /// sync told this device that they are out, messages to the room wait. Someone who is not in it stays so.
     pub async fn remove(&self, room_id: String, user_id: String) -> Answer<()> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         let user_id = UserId::parse(user_id).map_err(invalid)?;
         Ok(self.client().remove(&room_id, &user_id).await?)
     }
 
-    /// Leaves a room, or declines an invitation, and drops what the store has of it. Calling it again after an error is
-    /// fine.
+    /// Leaves a room, or declines an invitation, and drops what the store has of it: at once, or as soon as the homeserver
+    /// can be asked to forget it. Only this room, not those it replaced. Calling it again after an error is fine.
     pub async fn leave(&self, room_id: String) -> Answer<()> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         Ok(self.client().leave(&room_id).await?)

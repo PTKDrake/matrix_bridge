@@ -108,7 +108,7 @@ impl BridgeClient {
             .get_room(room_id)
             .ok_or(BridgeError::UnknownRoom)?;
         room.kick_user(user_id, None).await.map_err(sdk)?;
-        room.leave().await.map_err(sdk)?;
+        self.leave(room_id).await?;
         Ok(false)
     }
 
@@ -179,16 +179,13 @@ impl BridgeClient {
         if invites && wrong {
             self.take_back_invitation(room_id, user_id).await;
         }
-        if joins
-            && wrong
-            && let Some(room) = self.client.get_room(room_id)
-        {
+        if joins && wrong && self.client.get_room(room_id).is_some() {
             if matches!(error, BridgeError::PeerNotInRoom) {
                 // Nobody is left who could invite anyone, so the alias would lead both to a dead end. Not everyone
                 // may remove it, and the room is left all the same.
                 let _ = self.client.remove_room_alias(alias).await;
             }
-            room.leave().await.map_err(sdk)?;
+            self.leave(room_id).await?;
         }
         Err(error)
     }
@@ -282,8 +279,8 @@ impl BridgeClient {
             serde_json::from_str::<Value>(answer.event_or_content.get())
                 .is_ok_and(|content| content["membership"] == "invite")
         });
-        if is_invited && let Some(room) = self.client.get_room(room_id) {
-            let _ = room.kick_user(user_id, None).await;
+        if is_invited {
+            let _ = self.remove(room_id, user_id).await;
         }
     }
 

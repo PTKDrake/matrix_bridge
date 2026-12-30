@@ -3,10 +3,13 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use matrix_bridge::{
-    BridgeClient, BridgeError, PushRuleKind, RoomSummary, RoomsRequest,
+    BridgeClient, BridgeError, PushRuleKind, RoomSummary, RoomsRequest, SyncState,
     matrix_sdk::{
-        RoomMemberships,
-        ruma::{EventId, OwnedUserId, RoomId},
+        RoomMemberships, RoomState,
+        ruma::{
+            EventId, OwnedUserId, RoomId,
+            api::client::room::create_room::v3::Request as CreateRoom, serde::Raw,
+        },
     },
 };
 use serde_json::{Value, json};
@@ -206,6 +209,16 @@ async fn power_goes_by_what_the_homeserver_has() {
     an.change_power_levels(&group, &json!({ "events": { REQUEST: 0 } }))
         .await
         .unwrap();
+    // Into an object that is not there, null goes nowhere.
+    an.change_power_levels(&group, &json!({ "notifications": null }))
+        .await
+        .unwrap();
+    an.change_power_levels(
+        &group,
+        &json!({ "notifications": { "room": 50, "test.missing": null } }),
+    )
+    .await
+    .unwrap();
     binh.set_room_state(&group, REQUEST, &key, &json!({ "pending": true }))
         .await
         .unwrap();
@@ -418,4 +431,165 @@ async fn push_rules_keep_a_group_quiet() {
         rooms[0].unread_count == 1
     })
     .await;
+}
+
+/// The last text of the group and the key it came with, as someone in it has them.
+async fn last(client: &BridgeClient, room_id: &RoomId) -> (String, String) {
+    let room = client.sdk().get_room(room_id).unwrap();
+    let mut options = matrix_bridge::matrix_sdk::room::MessagesOptions::backward();
+    options.limit = 10u32.into();
+    let page = room.messages(options).await.unwrap();
+    let message = page
+        .chunk
+        .iter()
+        .find(|event| event.kind.session_id().is_some())
+        .unwrap();
+    let event: Value = message.raw().deserialize_as_unchecked().unwrap();
+    let body = event["content"]["body"].as_str().unwrap_or_default();
+    let key = message.kind.session_id().unwrap();
+    (body.to_owned(), key.to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_goes_to_who_was_removed_while_no_sync_tells() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let [an] = people(&server, ["an"]).await;
+    let mut beside = Vec::new();
+    for name in ["binh", "chi"] {
+        let device = server.device_beside(&proxy, name, name).await;
+        device.create_identity().await.unwrap();
+        beside.push(device);
+    }
+    let [binh, chi] = &beside[..] else {
+        unreachable!()
+    };
+    let group = an
+        .create_group(None, vec![id(binh), id(chi)], &levels())
+        .await
+        .unwrap();
+    accept(binh, &group).await;
+    accept(chi, &group).await;
+    let first = an.send_text(&group, "đủ người").await.unwrap();
+    reads(binh, &group, &first, "đủ người").await;
+    reads(chi, &group, &first, "đủ người").await;
+    let key = key_of(&an, &group, &first).await;
+
+    // The homeserver answers everything but the syncs, and the device still counts as online.
+    proxy.fail("/sync?", Failure::Silence);
+    an.send_text(&group, "đánh thức").await.unwrap();
+    eventually("the sync hears nothing", || async {
+        !proxy.failed.lock().unwrap().is_empty()
+    })
+    .await;
+    an.remove(&group, &id(binh)).await.unwrap();
+    assert_eq!(*an.sync_state().borrow(), SyncState::Online);
+    assert!(active(&an, &group).await.contains(&id(binh)));
+
+    // Neither past the queue nor through it.
+    let content = json!({ "msgtype": "m.text", "body": "không gửi" });
+    let now = an.send_now(&group, "m.room.message", &content, "một").await;
+    assert!(matches!(now, Err(BridgeError::SyncTimeout)));
+    let content = json!({ "msgtype": "m.text", "body": "còn Chi" });
+    an.send(&group, "m.room.message", &content).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(last(chi, &group).await.0, "đánh thức");
+
+    proxy.heal();
+    eventually("the message goes once a sync told", || async {
+        last(chi, &group).await.0 == "còn Chi"
+    })
+    .await;
+    assert_ne!(last(chi, &group).await.1, key);
+    // And the next one goes at once.
+    let next = an.send_text(&group, "tiếp").await.unwrap();
+    reads(chi, &group, &next, "tiếp").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_answer_is_lost_holds_the_messages() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    let group = an
+        .create_group(None, vec![id(&binh)], &levels())
+        .await
+        .unwrap();
+    accept(&binh, &group).await;
+
+    // It never reached the homeserver, so who is in the group stays, and the next sync tells so.
+    proxy.fail("/kick", Failure::Break);
+    assert!(an.remove(&group, &id(&binh)).await.is_err());
+    proxy.heal();
+    // Something for the sync that is waiting, and for the one after it.
+    for _ in 0..2 {
+        binh.set_room_state(&group, REQUEST, "", &json!({}))
+            .await
+            .unwrap();
+    }
+    let message = an.send_text(&group, "vẫn còn").await;
+    let message = match message {
+        Ok(message) => message,
+        // The sync in between waits up to 25 seconds for something new.
+        Err(BridgeError::SyncTimeout) => an.send_text(&group, "vẫn còn").await.unwrap(),
+        Err(error) => panic!("{error}"),
+    };
+    reads(&binh, &group, &message, "vẫn còn").await;
+
+    // What the homeserver refuses holds nothing.
+    assert!(binh.remove(&group, &id(&an)).await.is_err());
+    let answer = tokio::time::timeout(
+        Duration::from_secs(10),
+        binh.send_text(&group, "không xóa được"),
+    );
+    answer.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_room_named_is_left() {
+    let server = Homeserver::start().await;
+    let [an] = people(&server, ["an"]).await;
+    let old = an.create_group(None, vec![], &levels()).await.unwrap();
+    let mut request = CreateRoom::new();
+    let creation = json!({ "predecessor": { "room_id": old, "event_id": "$old" } });
+    request.creation_content = Some(Raw::new(&creation).unwrap().cast_unchecked());
+    let new = an.sdk().create_room(request).await.unwrap();
+    eventually("the room tells which it replaced", || async {
+        new.predecessor_room().is_some()
+    })
+    .await;
+    an.leave(new.room_id()).await.unwrap();
+    assert!(an.sdk().get_room(new.room_id()).is_none());
+    an.send_text(&old, "vẫn ở đây").await.unwrap();
+    assert_eq!(an.sdk().get_room(&old).unwrap().state(), RoomState::Joined);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_is_forgotten_once_the_homeserver_can_be_asked() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let [an] = people(&server, ["an"]).await;
+    let group = an.create_group(None, vec![], &levels()).await.unwrap();
+    let other = an.create_group(None, vec![], &levels()).await.unwrap();
+    let session = server.session("an", "AN1").await;
+    proxy.fail("/forget", Failure::Status("400 Bad Request"));
+    let is_there =
+        |client: &BridgeClient, room_id: &RoomId| client.sdk().get_room(room_id).is_some();
+    an.leave(&group).await.unwrap();
+    assert!(is_there(&an, &group));
+
+    // Again by the user, or by itself after the app was closed.
+    proxy.heal();
+    an.leave(&group).await.unwrap();
+    assert!(!is_there(&an, &group));
+    proxy.fail("/forget", Failure::Status("400 Bad Request"));
+    an.leave(&other).await.unwrap();
+    an.stop_sync().await;
+    drop(an);
+    proxy.heal();
+    let an = server.open("AN1", "store key").await.unwrap();
+    an.restore(session).await.unwrap();
+    assert!(is_there(&an, &other));
+    an.start_sync();
+    eventually("the room is forgotten", || async { !is_there(&an, &other) }).await;
 }
