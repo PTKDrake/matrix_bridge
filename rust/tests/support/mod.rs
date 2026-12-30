@@ -329,6 +329,8 @@ pub enum Failure {
     Status(&'static str),
     /// The proxy answers this JSON itself.
     Answer(&'static str),
+    /// The proxy answers that this is forbidden.
+    Refuse,
     /// It passes, and a challenge is answered for this user: as a homeserver that asks for no authentication.
     Authorize(&'static str),
 }
@@ -421,6 +423,15 @@ async fn pass(
             Failure::Answer(json) => {
                 let answer = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                client.write_all(answer.as_bytes()).await.ok()?;
+                return None;
+            }
+            Failure::Refuse => {
+                let json = r#"{"errcode":"M_FORBIDDEN","error":"refused"}"#;
+                let answer = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
                     json.len()
                 );
                 client.write_all(answer.as_bytes()).await.ok()?;

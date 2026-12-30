@@ -169,6 +169,43 @@ impl BridgeClient {
         if says_so && is_member(&self.client, room_id, user_id).await? == is_in {
             return Ok(());
         }
+        self.hold_until_told(closed, room_id, user_id, is_in, says_so, asked)
+            .await
+    }
+
+    /// Replaces the membership event of someone, as `set_room_state` is asked to: also one that lets nobody in or out, as
+    /// a ban of someone who left, or another name.
+    pub(crate) async fn set_member(
+        &self,
+        room_id: &RoomId,
+        user_id: &UserId,
+        request: send_state_event::v3::Request,
+        is_in: bool,
+    ) -> Result<()> {
+        let room = self.room(room_id)?;
+        let closed = ClosedQueue::new(self, room).await;
+        let client = self.client.clone();
+        let asked = async move {
+            let sent = client.send(request).with_request_config(soon()).await;
+            sent.map(|_| ())
+        };
+        let says_so = has(&self.client, room_id, &[user_id.to_owned()], is_in).await?;
+        if says_so && is_member(&self.client, room_id, user_id).await? == is_in {
+            return asked.await.map_err(sdk);
+        }
+        self.hold_until_told(closed, room_id, user_id, is_in, says_so, asked)
+            .await
+    }
+
+    async fn hold_until_told(
+        &self,
+        closed: ClosedQueue,
+        room_id: &RoomId,
+        user_id: &UserId,
+        is_in: bool,
+        says_so: bool,
+        asked: impl Future<Output = matrix_sdk::HttpResult<()>> + Send + 'static,
+    ) -> Result<()> {
         let (client, syncs) = (self.client.clone(), self.syncs.subscribe());
         let (room_id, user_ids) = (room_id.to_owned(), [user_id.to_owned()]);
         let (answer, answered) = oneshot::channel();
@@ -209,21 +246,33 @@ impl BridgeClient {
             .set_custom_value_no_read(&forgetting(room_id), vec![1])
             .await
             .map_err(sdk)?;
-        if room.state() != RoomState::Left {
-            // The SDK's own way leaves every room before this one too.
-            let request = leave_room::Request::new(room_id.to_owned());
-            let left = self.client.send(request).with_request_config(soon()).await;
-            match left {
-                // Whoever is not in the room any more may not leave it.
-                Err(error)
-                    if !matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) =>
-                {
-                    return Err(sdk(error));
-                }
-                _ => {}
+        // Someone may have invited the user again, and no sync told yet: then the store says that they left.
+        let was_out = room.state() == RoomState::Left;
+        // The SDK's own way leaves every room before this one too.
+        let request = leave_room::Request::new(room_id.to_owned());
+        let left = self.client.send(request).with_request_config(soon()).await;
+        let mut refused = None;
+        match left {
+            Ok(_) if was_out => {
+                // A sync under way can still bring that invitation, and once the room is forgotten none takes it back.
+                let _ = timeout(ECHO_TIMEOUT, next_sync(self.syncs.subscribe())).await;
             }
+            Ok(_) => {}
+            // Whoever is not in the room any more may not leave it, but someone in it can be refused too.
+            Err(error) if matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) => {
+                match is_member(&self.client, room_id, &self.user_id()?).await {
+                    Ok(true) => {
+                        let _ = store.remove_custom_value(&forgetting(room_id)).await;
+                        return Err(sdk(error));
+                    }
+                    Ok(false) if room.state() == RoomState::Joined => {}
+                    // Someone who is only invited may not be told, but a sync tells when they are out.
+                    _ => refused = Some(error),
+                }
+            }
+            Err(error) => return Err(sdk(error)),
         }
-        // The user is out either way, and `keep_forgetting` goes on with what does not succeed here.
+        // `keep_forgetting` goes on with what does not succeed here.
         let forgotten = async {
             let mut updates = self.client.subscribe_to_all_room_updates();
             while room.state() != RoomState::Left {
@@ -234,7 +283,10 @@ impl BridgeClient {
             forget(&self.client, &self.forgetting, room_id).await;
         };
         let _ = timeout(ECHO_TIMEOUT, forgotten).await;
-        Ok(())
+        match refused {
+            Some(error) if room.state() != RoomState::Left => Err(sdk(error)),
+            _ => Ok(()),
+        }
     }
 
     /// Changes the power levels of a room, as the homeserver has them now: an object in `changes` goes into the one that
@@ -433,7 +485,7 @@ async fn knows(
     Ok(true)
 }
 
-fn is_active(membership: Option<&MembershipState>) -> bool {
+pub(crate) fn is_active(membership: Option<&MembershipState>) -> bool {
     matches!(
         membership,
         Some(MembershipState::Join | MembershipState::Invite)

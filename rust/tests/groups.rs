@@ -704,3 +704,148 @@ async fn a_message_that_waits_for_its_turn_goes_by_who_is_left_then() {
         Err(error) => assert!(matches!(error, BridgeError::SyncTimeout)),
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_membership_set_as_state_holds_the_messages_too() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let [an] = people(&server, ["an"]).await;
+    let binh = server.device_beside(&proxy, "binh", "binh").await;
+    binh.create_identity().await.unwrap();
+    let group = an
+        .create_group(None, vec![id(&binh)], &levels())
+        .await
+        .unwrap();
+    accept(&binh, &group).await;
+    let first = an.send_text(&group, "đủ người").await.unwrap();
+    reads(&binh, &group, &first, "đủ người").await;
+    let key = key_of(&an, &group, &first).await;
+    let member = |membership: &str| json!({ "membership": membership });
+
+    // Another name lets nobody out, and holds nothing.
+    let named = json!({ "membership": "join", "displayname": "An" });
+    an.set_room_state(&group, "m.room.member", id(&an).as_str(), &named)
+        .await
+        .unwrap();
+    let second = an.send_text(&group, "vẫn đủ").await.unwrap();
+    assert_eq!(key_of(&an, &group, &second).await, key);
+
+    proxy.fail("/sync?", Failure::Silence);
+    an.send_text(&group, "đánh thức").await.unwrap();
+    eventually("the sync hears nothing", || async {
+        !proxy.failed.lock().unwrap().is_empty()
+    })
+    .await;
+    an.set_room_state(&group, "m.room.member", id(&binh).as_str(), &member("ban"))
+        .await
+        .unwrap();
+    assert!(active(&an, &group).await.contains(&id(&binh)));
+    let content = json!({ "msgtype": "m.text", "body": "không gửi" });
+    let now = an.send_now(&group, "m.room.message", &content, "một").await;
+    assert!(matches!(now, Err(BridgeError::SyncTimeout)));
+    proxy.heal();
+    eventually("a sync tells", || async {
+        !active(&an, &group).await.contains(&id(&binh))
+    })
+    .await;
+    let next = an.send_text(&group, "không còn Bình").await.unwrap();
+    assert_ne!(key_of(&an, &group, &next).await, key);
+
+    // Whoever is banned can drop the room.
+    eventually("binh is out", || async {
+        binh.sdk().get_room(&group).unwrap().state() == RoomState::Left
+    })
+    .await;
+    binh.leave(&group).await.unwrap();
+    assert!(binh.sdk().get_room(&group).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_declines_an_invitation_no_sync_told_of() {
+    let server = Homeserver::start().await;
+    let [an, binh] = people(&server, ["an", "binh"]).await;
+    let group = an
+        .create_group(None, vec![id(&binh)], &levels())
+        .await
+        .unwrap();
+    accept(&binh, &group).await;
+    an.remove(&group, &id(&binh)).await.unwrap();
+    eventually("binh is out", || async {
+        binh.sdk().get_room(&group).unwrap().state() == RoomState::Left
+    })
+    .await;
+    binh.stop_sync().await;
+    an.invite(&group, &id(&binh)).await.unwrap();
+    binh.leave(&group).await.unwrap();
+    eventually("the invitation is declined", || async {
+        !active(&an, &group).await.contains(&id(&binh))
+    })
+    .await;
+    binh.start_sync();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!binh.invitations().contains(&group));
+
+    // Also while the syncs go on.
+    for _ in 0..5 {
+        an.invite(&group, &id(&binh)).await.unwrap();
+        eventually("the invitation arrives", || async {
+            binh.invitations().contains(&group)
+        })
+        .await;
+        an.remove(&group, &id(&binh)).await.unwrap();
+        eventually("it is taken back", || async {
+            !binh.invitations().contains(&group)
+        })
+        .await;
+        an.invite(&group, &id(&binh)).await.unwrap();
+        binh.leave(&group).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!binh.invitations().contains(&group));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_leave_is_an_error() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let [an] = people(&server, ["an"]).await;
+    let binh = server.device_beside(&proxy, "binh", "binh").await;
+    binh.create_identity().await.unwrap();
+    let group = binh
+        .create_group(None, vec![id(&an)], &levels())
+        .await
+        .unwrap();
+    eventually("the invitation arrives", || async {
+        an.invitations().contains(&group)
+    })
+    .await;
+    // Invited, and then in it.
+    proxy.fail("/leave", Failure::Refuse);
+    assert!(an.leave(&group).await.is_err());
+    assert!(an.invitations().contains(&group));
+    proxy.heal();
+    an.join(&group).await.unwrap();
+    proxy.fail("/leave", Failure::Refuse);
+    assert!(an.leave(&group).await.is_err());
+    assert_eq!(
+        an.sdk().get_room(&group).unwrap().state(),
+        RoomState::Joined
+    );
+
+    // Refused as they are out already, which no sync told.
+    proxy.fail("/sync?", Failure::Silence);
+    binh.send_text(&group, "đánh thức").await.unwrap();
+    eventually("the sync hears nothing", || async {
+        proxy
+            .failed
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path.contains("/sync?"))
+    })
+    .await;
+    binh.remove(&group, &id(&an)).await.unwrap();
+    proxy.heal();
+    proxy.fail("/leave", Failure::Refuse);
+    an.leave(&group).await.unwrap();
+}
