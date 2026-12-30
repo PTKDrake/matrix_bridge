@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `client`, `invalid`, `json_by_type`, `shown`, `tell`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `OpenStore`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MatrixDevice>>
 abstract class MatrixDevice implements RustOpaqueInterface {
@@ -109,6 +109,9 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String auth,
   });
 
+  /// Drops a message of `signed_to_device` the app is done with.
+  Future<void> forgetToDevice({required String id});
+
   /// The members of a room whose chat identity is not the one this device knew, now and after every change, until Dart
   /// stops listening. Nothing can be sent there while there is one. A room the device does not know has only an error.
   Stream<List<String>> identityChanges({required String roomId});
@@ -123,6 +126,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Invites someone, without the history: they read what is sent from now on. Someone in the room or invited already
   /// stays so.
   Future<void> invite({required String roomId, required String userId});
+
+  /// Invites someone and shares everything this device can read of the room with them. When only the history fails they
+  /// are invited all the same, and the answer is `undelivered`.
+  Future<MatrixHistoryDelivery> inviteWithHistory({
+    required String roomId,
+    required String userId,
+  });
 
   /// Joins a room the user was invited to, with the history shared with the invitation.
   Future<void> join({required String roomId});
@@ -310,7 +320,18 @@ abstract class MatrixDevice implements RustOpaqueInterface {
     required String content,
   });
 
-  /// Encrypted to-device messages from devices their owners signed, until Dart stops listening.
+  /// Shares the latest `count` messages of a room with someone `invite` brought in, and nothing older. Their signed
+  /// devices get `event_type` through `signed_to_device`, with the `room_id` and the `keys` for `import_room_keys`.
+  /// After an error it can be called again.
+  Future<MatrixHistoryDelivery> shareRecentHistory({
+    required String roomId,
+    required String userId,
+    required int count,
+    required String eventType,
+  });
+
+  /// Encrypted to-device messages from devices their owners signed, until Dart stops listening. Those of the app's own
+  /// types come again each time Dart listens, also after a restart, until `forget_to_device` or for a week.
   Stream<MatrixToDevice> signedToDevice();
 
   Future<void> startSync();
@@ -646,6 +667,18 @@ class MatrixFileThumbnail {
           data == other.data &&
           width == other.width &&
           height == other.height;
+}
+
+/// What sharing the history with someone came to.
+enum MatrixHistoryDelivery {
+  /// The homeserver took the keys for at least one device the person signed.
+  delivered,
+
+  /// This device has no key it could share.
+  empty,
+
+  /// No device of the person gets the keys, or the room does not show its history to new members.
+  undelivered,
 }
 
 class MatrixLastMessage {
@@ -1204,6 +1237,8 @@ class MatrixTimelineUpdate {
 
 /// A to-device message that arrived encrypted from a device its owner signed.
 class MatrixToDevice {
+  /// For `forget_to_device`.
+  final String id;
   final String eventType;
   final String sender;
   final String deviceId;
@@ -1212,6 +1247,7 @@ class MatrixToDevice {
   final String content;
 
   const MatrixToDevice({
+    required this.id,
     required this.eventType,
     required this.sender,
     required this.deviceId,
@@ -1220,6 +1256,7 @@ class MatrixToDevice {
 
   @override
   int get hashCode =>
+      id.hashCode ^
       eventType.hashCode ^
       sender.hashCode ^
       deviceId.hashCode ^
@@ -1230,6 +1267,7 @@ class MatrixToDevice {
       identical(this, other) ||
       other is MatrixToDevice &&
           runtimeType == other.runtimeType &&
+          id == other.id &&
           eventType == other.eventType &&
           sender == other.sender &&
           deviceId == other.deviceId &&

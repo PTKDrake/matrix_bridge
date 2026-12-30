@@ -138,18 +138,7 @@ impl BridgeClient {
     /// Invites someone, without the history: they read what is sent from now on. Someone in the room or invited already
     /// stays so.
     pub async fn invite(&self, room_id: &RoomId, user_id: &UserId) -> Result<()> {
-        // The SDK's own way shares the history first.
-        let request = invite_user::Request::new(
-            room_id.to_owned(),
-            invite_user::InvitationRecipient::UserId(invite_user::InviteUserId::new(
-                user_id.to_owned(),
-            )),
-        );
-        let client = self.client.clone();
-        let asked = async move {
-            let sent = client.send(request).with_request_config(soon()).await;
-            sent.map(|_| ())
-        };
+        let asked = ask_in(self.client.clone(), room_id.to_owned(), user_id.to_owned());
         self.change_membership(room_id, user_id, true, asked).await
     }
 
@@ -166,7 +155,7 @@ impl BridgeClient {
 
     /// Asks the homeserver to let someone in or out. From before that until a sync told this device, nothing is encrypted
     /// for the room, also when this future is dropped or the answer is lost: the keys would go by who was in it before.
-    async fn change_membership(
+    pub(crate) async fn change_membership(
         &self,
         room_id: &RoomId,
         user_id: &UserId,
@@ -272,6 +261,19 @@ impl BridgeClient {
             .map_err(sdk)?;
         Ok(())
     }
+}
+
+/// Asks for an invitation alone; the SDK's own way shares the history first.
+pub(crate) async fn ask_in(
+    client: Client,
+    room_id: OwnedRoomId,
+    user_id: OwnedUserId,
+) -> matrix_sdk::HttpResult<()> {
+    let user = invite_user::InviteUserId::new(user_id);
+    let recipient = invite_user::InvitationRecipient::UserId(user);
+    let request = invite_user::Request::new(room_id, recipient);
+    let sent = client.send(request).with_request_config(soon()).await;
+    sent.map(|_| ())
 }
 
 /// Forgets the rooms the user left while the homeserver could not be asked, once it can.

@@ -88,16 +88,19 @@ pub(crate) async fn changed_identities(room: &Room) -> Result<Vec<String>> {
         if member.user_id() == room.own_user_id() {
             continue;
         }
-        let Some(identity) = room.user_identity(member.user_id()).await else {
-            continue;
-        };
-        if matches!(
-            room.state_of(&identity),
-            IdentityState::PinViolation | IdentityState::VerificationViolation
-        ) {
+        if has_changed_identity(room, member.user_id()).await {
             changed.push(member.user_id().to_string());
         }
     }
     changed.sort();
     Ok(changed)
+}
+
+pub(crate) async fn has_changed_identity(room: &Room, user_id: &UserId) -> bool {
+    room.user_identity(user_id).await.is_some_and(|identity| {
+        matches!(
+            room.state_of(&identity),
+            IdentityState::PinViolation | IdentityState::VerificationViolation
+        )
+    })
 }

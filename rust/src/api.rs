@@ -15,9 +15,9 @@ use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use tokio::{runtime::Handle, sync::mpsc::UnboundedReceiver};
 
 use crate::{
-    AccountDevice, BridgeClient, BridgeError, ClientConfig, Draft, FileThumbnail, IdentityReset,
-    IncomingVerification, Message, OutgoingFile, PendingMessage, PendingState, PushRuleKind,
-    QrFlow, RoomSummary, RoomsRequest, RoomsUpdate, Session, SyncState, TimelineItem,
+    AccountDevice, BridgeClient, BridgeError, ClientConfig, Draft, FileThumbnail, HistoryDelivery,
+    IdentityReset, IncomingVerification, Message, OutgoingFile, PendingMessage, PendingState,
+    PushRuleKind, QrFlow, RoomSummary, RoomsRequest, RoomsUpdate, Session, SyncState, TimelineItem,
     TimelineUpdate, VerificationFlow, frb_generated::StreamSink,
 };
 
@@ -524,6 +524,38 @@ impl MatrixDevice {
         Ok(self.client().invite(&room_id, &user_id).await?)
     }
 
+    /// Invites someone and shares everything this device can read of the room with them. When only the history fails they
+    /// are invited all the same, and the answer is `undelivered`.
+    pub async fn invite_with_history(
+        &self,
+        room_id: String,
+        user_id: String,
+    ) -> Answer<MatrixHistoryDelivery> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let user_id = UserId::parse(user_id).map_err(invalid)?;
+        let delivery = self.client().invite_with_history(&room_id, &user_id);
+        Ok(delivery.await?.into())
+    }
+
+    /// Shares the latest `count` messages of a room with someone `invite` brought in, and nothing older. Their signed
+    /// devices get `event_type` through `signed_to_device`, with the `room_id` and the `keys` for `import_room_keys`.
+    /// After an error it can be called again.
+    pub async fn share_recent_history(
+        &self,
+        room_id: String,
+        user_id: String,
+        count: u32,
+        event_type: String,
+    ) -> Answer<MatrixHistoryDelivery> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        let user_id = UserId::parse(user_id).map_err(invalid)?;
+        let delivery = self
+            .client()
+            .share_recent_history(&room_id, &user_id, count, &event_type)
+            .await?;
+        Ok(delivery.into())
+    }
+
     /// Removes someone from the room, or takes their invitation back. They get no keys of what is sent afterwards: until a
     /// sync told this device that they are out, messages to the room wait. Someone who is not in it stays so.
     pub async fn remove(&self, room_id: String, user_id: String) -> Answer<()> {
@@ -852,7 +884,13 @@ impl MatrixDevice {
         Ok(self.client().mark_unread(&room_id).await?)
     }
 
-    /// Encrypted to-device messages from devices their owners signed, until Dart stops listening.
+    /// Drops a message of `signed_to_device` the app is done with.
+    pub async fn forget_to_device(&self, id: String) -> Answer<()> {
+        Ok(self.client().forget_to_device(&id).await?)
+    }
+
+    /// Encrypted to-device messages from devices their owners signed, until Dart stops listening. Those of the app's own
+    /// types come again each time Dart listens, also after a restart, until `forget_to_device` or for a week.
     pub async fn signed_to_device(&self, sink: StreamSink<MatrixToDevice>) {
         let mut messages = self.client().signed_to_device();
         self.runtime.spawn(async move {
@@ -860,6 +898,7 @@ impl MatrixDevice {
                 match messages.recv().await {
                     Ok(message) => {
                         let message = MatrixToDevice {
+                            id: message.id,
                             event_type: message.event_type,
                             sender: message.sender.to_string(),
                             device_id: message.device_id.to_string(),
@@ -1033,6 +1072,27 @@ pub enum MatrixSyncState {
     Offline,
     /// This device was signed out. Nothing syncs again.
     SignedOut,
+}
+
+/// What sharing the history with someone came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixHistoryDelivery {
+    /// The homeserver took the keys for at least one device the person signed.
+    Delivered,
+    /// This device has no key it could share.
+    Empty,
+    /// No device of the person gets the keys, or the room does not show its history to new members.
+    Undelivered,
+}
+
+impl From<HistoryDelivery> for MatrixHistoryDelivery {
+    fn from(delivery: HistoryDelivery) -> Self {
+        match delivery {
+            HistoryDelivery::Delivered => Self::Delivered,
+            HistoryDelivery::Empty => Self::Empty,
+            HistoryDelivery::Undelivered => Self::Undelivered,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1346,6 +1406,8 @@ impl From<TimelineItem> for MatrixTimelineItem {
 /// A to-device message that arrived encrypted from a device its owner signed.
 #[derive(Debug, Clone)]
 pub struct MatrixToDevice {
+    /// For `forget_to_device`.
+    pub id: String,
     pub event_type: String,
     pub sender: String,
     pub device_id: String,
