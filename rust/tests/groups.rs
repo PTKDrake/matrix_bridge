@@ -253,6 +253,16 @@ async fn power_goes_by_what_the_homeserver_has() {
         assert!(matches!(short, Err(BridgeError::FileTooLarge)));
         assert_eq!(an.download_public(&address, size).await.unwrap(), PICTURE);
     }
+    // What someone decrypted is not handed to who only knows the address, nor the other way round.
+    let file = an.upload_encrypted(PICTURE.to_vec()).await.unwrap();
+    let encrypted = file["url"].as_str().unwrap();
+    let uploaded = binh.download_public(encrypted, 1024).await.unwrap();
+    assert_ne!(uploaded, PICTURE);
+    for _ in 0..2 {
+        assert_eq!(an.download_encrypted(file.clone()).await.unwrap(), PICTURE);
+        let public = an.download_public(encrypted, 1024).await.unwrap();
+        assert_eq!(public, uploaded);
+    }
     let nothing = an.download_public("https://example.org/a.png", size).await;
     assert!(matches!(nothing, Err(BridgeError::BrokenFile)));
     let missing = format!("{address}x");
@@ -613,4 +623,84 @@ async fn a_room_is_forgotten_once_the_homeserver_can_be_asked() {
     assert!(is_there(&an, &other));
     an.start_sync();
     eventually("the room is forgotten", || async { !is_there(&an, &other) }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_room_does_not_put_off_forgetting_another() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let [an] = people(&server, ["an"]).await;
+    let left = an.create_group(None, vec![], &levels()).await.unwrap();
+    let busy = an.create_group(None, vec![], &levels()).await.unwrap();
+    proxy.fail("/forget", Failure::Status("400 Bad Request"));
+    an.leave(&left).await.unwrap();
+    // What the leaving itself brings is through.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(an.sdk().get_room(&left).is_some());
+    proxy.heal();
+    // It is tried again after a minute.
+    for turn in 0..40 {
+        let content = json!({ "turn": turn });
+        an.set_room_state(&busy, REQUEST, "", &content)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if an.sdk().get_room(&left).is_none() {
+            return;
+        }
+    }
+    panic!("the room is still there");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_waits_for_its_turn_goes_by_who_is_left_then() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let [an] = people(&server, ["an"]).await;
+    let binh = server.device_beside(&proxy, "binh", "binh").await;
+    binh.create_identity().await.unwrap();
+    let group = an
+        .create_group(None, vec![id(&binh)], &levels())
+        .await
+        .unwrap();
+    accept(&binh, &group).await;
+    let first = an.send_text(&group, "đủ người").await.unwrap();
+    reads(&binh, &group, &first, "đủ người").await;
+    let key = key_of(&an, &group, &first).await;
+
+    // No sync tells anything, and the queue is in the middle of a message.
+    proxy.fail("/sync?", Failure::Silence);
+    an.send_text(&group, "đánh thức").await.unwrap();
+    eventually("the sync hears nothing", || async {
+        !proxy.failed.lock().unwrap().is_empty()
+    })
+    .await;
+    proxy.fail("/send/m.room.encrypted", Failure::Silence);
+    let content = json!({ "msgtype": "m.text", "body": "trong hàng" });
+    an.send(&group, "m.room.message", &content).await.unwrap();
+    eventually("the queue hears nothing", || async {
+        proxy.failed.lock().unwrap().len() > 1
+    })
+    .await;
+
+    // It waits for the queue when someone is removed.
+    let content = json!({ "msgtype": "m.text", "body": "đi ngay" });
+    let now = an.send_now(&group, "m.room.message", &content, "một");
+    tokio::pin!(now);
+    let soon = Duration::from_millis(500);
+    assert!(tokio::time::timeout(soon, &mut now).await.is_err());
+    let user_id = id(&binh);
+    let removing = an.remove(&group, &user_id);
+    tokio::pin!(removing);
+    assert!(tokio::time::timeout(soon, &mut removing).await.is_err());
+    eventually("binh is out", || async {
+        binh.sdk().get_room(&group).unwrap().state() == RoomState::Left
+    })
+    .await;
+    assert!(active(&an, &group).await.contains(&user_id));
+    proxy.heal();
+    match now.await {
+        Ok(sent) => assert_ne!(key_of(&an, &group, &sent).await, key),
+        Err(error) => assert!(matches!(error, BridgeError::SyncTimeout)),
+    }
 }

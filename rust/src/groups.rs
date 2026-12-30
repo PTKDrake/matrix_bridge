@@ -289,6 +289,9 @@ pub(crate) async fn keep_forgetting(
                 is_done &= forget(&client, &lock, room.room_id()).await;
             }
         }
+        // One for all of the loop: with one for each turn, a busy room would put it off for ever.
+        let again = sleep(FORGET_AGAIN);
+        tokio::pin!(again);
         loop {
             tokio::select! {
                 changed = sync_state.changed() => match changed {
@@ -300,7 +303,7 @@ pub(crate) async fn keep_forgetting(
                     Err(RecvError::Closed) => return,
                     _ => break,
                 },
-                () = sleep(FORGET_AGAIN), if !is_done => break,
+                () = &mut again, if !is_done => break,
             }
         }
     }

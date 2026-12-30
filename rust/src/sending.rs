@@ -453,8 +453,6 @@ impl BridgeClient {
             runtime: Handle::current(),
         };
         let sent = timeout_at(deadline, async {
-            let known = tokio::time::timeout(ONLINE_TIME, self.knows_members(room_id)).await;
-            known.map_err(|_| BridgeError::SyncTimeout)?;
             self.hold_queue(room_id).await?;
             if !self.knows_identities_now().await {
                 return Err(BridgeError::SyncTimeout);
@@ -464,38 +462,35 @@ impl BridgeClient {
         sent.await.map_err(sdk).flatten()
     }
 
-    /// Waits until this device heard of every change of who is in the room that it made.
-    async fn knows_members(&self, room_id: &RoomId) {
-        while self
-            .sending_gate
-            .lock()
-            .await
-            .changing
-            .contains_key(room_id)
-        {
-            tokio::time::sleep(POLL).await;
-        }
-    }
-
-    /// Closes the queue of a room between two of its messages.
+    /// Closes the queue of a room between two of its messages, once this device heard of every change of who is in the room
+    /// that it made. Both are looked at with the gate locked: a change that begins while this waits is waited for too.
     async fn hold_queue(&self, room_id: &RoomId) -> Result<()> {
         let room = self.room(room_id)?;
         let queue = room.send_queue();
+        let mut changing_since = None;
         loop {
             {
                 let mut gate = self.sending_gate.lock().await;
-                let store = self.client.state_store();
-                let requests = store.load_send_queue_requests(room_id).await.map_err(sdk)?;
-                // A file is not encrypted with the room key, only its message is, which goes after it.
-                let is_encrypting = queue.is_enabled()
-                    && requests.first().is_some_and(|request| {
-                        !request.is_wedged()
-                            && !matches!(request.kind, QueuedRequestKind::MediaUpload { .. })
-                    });
-                if !is_encrypting {
-                    gate.held.insert(room_id.to_owned());
-                    queue.set_enabled(false);
-                    return Ok(());
+                if gate.changing.contains_key(room_id) {
+                    let since = *changing_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() > ONLINE_TIME {
+                        return Err(BridgeError::SyncTimeout);
+                    }
+                } else {
+                    changing_since = None;
+                    let store = self.client.state_store();
+                    let requests = store.load_send_queue_requests(room_id).await.map_err(sdk)?;
+                    // A file is not encrypted with the room key, only its message is, which goes after it.
+                    let is_encrypting = queue.is_enabled()
+                        && requests.first().is_some_and(|request| {
+                            !request.is_wedged()
+                                && !matches!(request.kind, QueuedRequestKind::MediaUpload { .. })
+                        });
+                    if !is_encrypting {
+                        gate.held.insert(room_id.to_owned());
+                        queue.set_enabled(false);
+                        return Ok(());
+                    }
                 }
             }
             tokio::time::sleep(POLL).await;

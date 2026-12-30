@@ -67,12 +67,13 @@ impl BridgeClient {
 
     /// A file that is not encrypted, by its `mxc://` address, just as it was uploaded. Whoever chose the address chose the
     /// file too, so one of more than `max_size` bytes is `FileTooLarge` and not read further. `BrokenFile`: that is no
-    /// address. The store keeps the file as `download_encrypted` would.
+    /// address. The store keeps the file as `download_encrypted` would, but apart from what that one decrypted.
     pub async fn download_public(&self, url: &str, max_size: u64) -> Result<Vec<u8>> {
         let url = OwnedMxcUri::from(url);
         url.parts().map_err(|_| BridgeError::BrokenFile)?;
+        // The store knows a file by its address only, and under that one it may have what `download_encrypted` decrypted.
         let request = MediaRequestParameters {
-            source: MediaSource::Plain(url.clone()),
+            source: MediaSource::Plain(format!("public:{url}").into()),
             format: MediaFormat::File,
         };
         let media = self.client.media();
