@@ -125,6 +125,8 @@ pub struct BridgeClient {
     sync: std::sync::Mutex<Option<JoinHandle<()>>>,
     sync_state: watch::Sender<SyncState>,
     pub(crate) syncs: watch::Sender<Syncs>,
+    /// Held while the homeserver is asked to let someone in or out, and while keys go to someone because they are in.
+    pub(crate) changing_members: Arc<tokio::sync::Mutex<()>>,
     /// Held while a room is forgotten.
     pub(crate) forgetting: Arc<tokio::sync::Mutex<()>>,
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
@@ -189,6 +191,7 @@ impl BridgeClient {
             sync: std::sync::Mutex::new(None),
             sync_state: watch::Sender::new(SyncState::Waiting),
             syncs: watch::Sender::default(),
+            changing_members: Arc::default(),
             forgetting: Arc::default(),
             rooms: std::sync::Mutex::new(None),
             timelines: std::sync::Mutex::default(),
@@ -815,7 +818,7 @@ impl BridgeClient {
         }
     }
 
-    /// The store of the keys, beside the SDK, which does not give them out. Only for reading.
+    /// The store of the keys, beside the SDK, which does not give them out. For reading, except for `expect_history`.
     pub(crate) async fn crypto_store(&self) -> Result<SqliteCryptoStore> {
         let store = SqliteCryptoStore::open(&self.store_path, Some(&self.store_key));
         let store = store.await.map_err(sdk)?;

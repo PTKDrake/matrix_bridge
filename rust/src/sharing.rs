@@ -3,13 +3,13 @@
 use std::{collections::HashMap, time::Duration};
 
 use matrix_sdk::{
-    Room,
-    deserialized_responses::TimelineEventKind,
+    Client, Room,
+    deserialized_responses::{TimelineEventKind, WithheldCode},
     encryption::identities::Device,
     ruma::{
         RoomId, UInt, UserId,
-        api::{client::message::get_message_events::v3 as messages, error::ErrorKind},
-        events::{AnySyncTimelineEvent, room::history_visibility::HistoryVisibility},
+        api::client::message::get_message_events::v3 as messages,
+        events::{AnySyncTimelineEvent, StateEventType},
         serde::Raw,
     },
 };
@@ -17,17 +17,25 @@ use matrix_sdk_base::crypto::{
     CollectStrategy,
     olm::ExportedRoomKey,
     store::CryptoStore,
-    types::events::room::encrypted::{RoomEncryptedEventContent, RoomEventEncryptionScheme},
+    types::{
+        events::{
+            EventType,
+            room::encrypted::{RoomEncryptedEventContent, RoomEventEncryptionScheme},
+            room_key_bundle::RoomKeyBundleContent,
+            room_key_withheld::RoomKeyWithheldContent,
+        },
+        room_history::RoomKeyBundle,
+    },
 };
 use matrix_sdk_sqlite::SqliteCryptoStore;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::timeout};
 
 use crate::{
     BridgeClient,
     actions::soon,
     error::{BridgeError, Result, sdk},
-    groups::ask_in,
+    groups::{ask_in, is_member, state_now},
     identities::has_changed_identity,
 };
 
@@ -49,8 +57,10 @@ pub enum HistoryDelivery {
 }
 
 impl BridgeClient {
-    /// Invites someone and shares all keys of the room this device has, or finds in the key backup, as MSC4268 has it. The
-    /// SDK leaves out those whose sender did not say that new members may read them.
+    /// Invites someone and then shares all keys of the room this device has, or finds in the key backup, in the form of
+    /// MSC4268: a file, and encrypted to-device messages that tell where it is. It leaves out those whose sender did not say
+    /// that new members may read them. No key leaves this device before the homeserver took the invitation, as the SDK's own
+    /// way does: the other device would keep them, and use them with the next invitation, also one of `invite`.
     ///
     /// When only the history fails they are invited all the same, and the answer is `Undelivered`, as it is for someone in
     /// the room or invited already: `share_recent_history` is for them.
@@ -62,54 +72,122 @@ impl BridgeClient {
         self.require_verified().await?;
         let room = self.room(room_id)?;
         self.refuse_changed_identity(&room, user_id).await?;
-        // The SDK sends the keys before it asks for the invitation, which must not be refused then.
-        let own_id = room.own_user_id();
-        if !shows_history(&room) || !self.may_invite(room_id, own_id).await? {
-            self.invite(room_id, user_id).await?;
-            return Ok(HistoryDelivery::Undelivered);
-        }
-        let (client, invited) = (self.client.clone(), user_id.to_owned());
-        let (tell, mut shared) = oneshot::channel();
+        let (tell, mut invited) = oneshot::channel();
+        let asked = ask_in(self.client.clone(), room_id.to_owned(), user_id.to_owned());
         let asked = async move {
-            let done = timeout(SHARE_TIMEOUT, room.invite_user_by_id(&invited)).await;
-            let is_shared = match &done {
-                Ok(Ok(())) => true,
-                // Of all it asks for, only the invitation is refused so: the keys went before it.
-                Ok(Err(error)) => {
-                    matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden))
-                }
-                Err(_) => false,
-            };
-            let _ = tell.send(is_shared);
-            if matches!(done, Ok(Ok(()))) {
-                return Ok(());
-            }
-            ask_in(client, room.room_id().to_owned(), invited).await
+            asked.await?;
+            let _ = tell.send(());
+            Ok(())
         };
         self.change_membership(room_id, user_id, true, asked)
             .await?;
-        if !shared.try_recv().unwrap_or(false) {
+        if invited.try_recv().is_err() {
             return Ok(HistoryDelivery::Undelivered);
         }
-        // The SDK skips what it cannot share without a word.
-        let store = self.crypto_store().await?;
-        let sessions = store
-            .get_inbound_group_sessions_by_room_id(room_id)
+        let shared = timeout(SHARE_TIMEOUT, self.share_all(&room, user_id)).await;
+        Ok(shared
+            .unwrap_or(Err(BridgeError::SyncTimeout))
+            .unwrap_or(HistoryDelivery::Undelivered))
+    }
+
+    async fn share_all(&self, room: &Room, user_id: &UserId) -> Result<HistoryDelivery> {
+        let room_id = room.room_id();
+        let encryption = self.client.encryption();
+        let backups = encryption.backups();
+        backups
+            .download_room_keys_for_room(room_id)
             .await
             .map_err(sdk)?;
-        if !sessions.iter().any(|session| session.shared_history()) {
+        let bundle = self.key_bundle(room_id).await?;
+        if bundle.room_keys.is_empty() {
             return Ok(HistoryDelivery::Empty);
         }
-        for device in self.signed_devices(user_id).await? {
-            let Some(key) = device.curve25519_key() else {
-                continue;
-            };
-            let sessions = store.get_sessions(&key.to_base64()).await.map_err(sdk)?;
-            if sessions.is_some_and(|sessions| !sessions.is_empty()) {
-                return Ok(HistoryDelivery::Delivered);
+        let bundle = serde_json::to_vec(&bundle).map_err(sdk)?;
+        let file = self
+            .client
+            .upload_encrypted_file(&mut bundle.as_slice())
+            .await
+            .map_err(sdk)?;
+        let content = json!({ "room_id": room_id, "file": file });
+        self.deliver(room, user_id, RoomKeyBundleContent::EVENT_TYPE, &[content])
+            .await
+    }
+
+    /// All keys of a room that may be shared, and which may not, so the other side can say why it cannot read those.
+    async fn key_bundle(&self, room_id: &RoomId) -> Result<RoomKeyBundle> {
+        let store = self.crypto_store().await?;
+        let own_device = self.client.device_id().ok_or(BridgeError::NotVerified)?;
+        let mut bundle = RoomKeyBundle::default();
+        let sessions = store.get_inbound_group_sessions_by_room_id(room_id).await;
+        for session in sessions.map_err(sdk)? {
+            if session.shared_history() {
+                bundle.room_keys.push(session.export().await.into());
+            } else {
+                bundle.withheld.push(RoomKeyWithheldContent::new(
+                    session.algorithm().to_owned(),
+                    WithheldCode::HistoryNotShared,
+                    room_id.to_owned(),
+                    session.session_id().to_owned(),
+                    session.sender_key().to_owned(),
+                    own_device.to_owned(),
+                ));
             }
         }
-        Ok(HistoryDelivery::Undelivered)
+        // Those this device was told so of itself.
+        let withheld = store.get_withheld_sessions_by_room_id(room_id).await;
+        for withheld in withheld.map_err(sdk)? {
+            if withheld.content.withheld_code() == WithheldCode::HistoryNotShared {
+                bundle.withheld.push(withheld.content);
+            }
+        }
+        Ok(bundle)
+    }
+
+    /// Sends keys to the devices the person signed, when the homeserver says at that moment that the person is in the room
+    /// or invited, and that the room shows its history to them: the store can be behind. This device removes nobody
+    /// between that answer and the last message.
+    async fn deliver(
+        &self,
+        room: &Room,
+        user_id: &UserId,
+        event_type: &str,
+        contents: &[Value],
+    ) -> Result<HistoryDelivery> {
+        let _members = self.changing_members.lock().await;
+        if !is_member(&self.client, room.room_id(), user_id).await?
+            || !shows_history(&self.client, room.room_id()).await?
+        {
+            return Ok(HistoryDelivery::Undelivered);
+        }
+        let mut devices = self.signed_devices(user_id).await?;
+        for content in contents {
+            if devices.is_empty() {
+                break;
+            }
+            let content = Raw::new(content).map_err(sdk)?;
+            let missed = self
+                .client
+                .encryption()
+                .encrypt_and_send_raw_to_device(
+                    devices.iter().collect(),
+                    event_type,
+                    content.cast_unchecked(),
+                    CollectStrategy::IdentityBasedStrategy,
+                )
+                .await
+                .map_err(sdk)?;
+            // Only who gets everything counts.
+            devices.retain(|device| {
+                missed
+                    .iter()
+                    .all(|(_, missed)| missed != device.device_id())
+            });
+        }
+        Ok(if devices.is_empty() {
+            HistoryDelivery::Undelivered
+        } else {
+            HistoryDelivery::Delivered
+        })
     }
 
     /// Shares the latest `count` messages of a room with someone who was invited before: the keys of their sessions, each
@@ -141,42 +219,15 @@ impl BridgeClient {
         self.require_verified().await?;
         let room = self.room(room_id)?;
         self.refuse_changed_identity(&room, user_id).await?;
-        if !shows_history(&room) {
-            return Ok(HistoryDelivery::Undelivered);
-        }
         let keys = self.recent_keys(&room, count).await?;
         if keys.is_empty() {
             return Ok(HistoryDelivery::Empty);
         }
-        let mut devices = self.signed_devices(user_id).await?;
-        for keys in keys.chunks(KEYS_PER_MESSAGE) {
-            if devices.is_empty() {
-                break;
-            }
-            let content = Raw::new(&json!({ "room_id": room_id, "keys": keys })).map_err(sdk)?;
-            let missed = self
-                .client
-                .encryption()
-                .encrypt_and_send_raw_to_device(
-                    devices.iter().collect(),
-                    event_type,
-                    content.cast_unchecked(),
-                    CollectStrategy::IdentityBasedStrategy,
-                )
-                .await
-                .map_err(sdk)?;
-            // Only who gets everything counts.
-            devices.retain(|device| {
-                missed
-                    .iter()
-                    .all(|(_, missed)| missed != device.device_id())
-            });
-        }
-        Ok(if devices.is_empty() {
-            HistoryDelivery::Undelivered
-        } else {
-            HistoryDelivery::Delivered
-        })
+        let contents: Vec<_> = keys
+            .chunks(KEYS_PER_MESSAGE)
+            .map(|keys| json!({ "room_id": room_id, "keys": keys }))
+            .collect();
+        self.deliver(&room, user_id, event_type, &contents).await
     }
 
     /// The keys this device has of the latest `count` messages, each from the first of them on.
@@ -285,12 +336,16 @@ impl BridgeClient {
     }
 }
 
-/// Whether the homeserver gives new members what was said before them.
-fn shows_history(room: &Room) -> bool {
-    !matches!(
-        room.history_visibility_or_default(),
-        HistoryVisibility::Joined | HistoryVisibility::Invited
-    )
+/// Whether the homeserver gives new members what was said before them, as it has it now. Only what is known to do so counts;
+/// a room that says nothing does, by the specification.
+async fn shows_history(client: &Client, room_id: &RoomId) -> Result<bool> {
+    let visibility = state_now(client, room_id, StateEventType::RoomHistoryVisibility, "").await?;
+    Ok(visibility.is_none_or(|content| {
+        matches!(
+            content["history_visibility"].as_str(),
+            Some("shared" | "world_readable")
+        )
+    }))
 }
 
 /// Whether an encrypted event is a message as people see it, or may be one.

@@ -210,7 +210,13 @@ impl BridgeClient {
         let (room_id, user_ids) = (room_id.to_owned(), [user_id.to_owned()]);
         let (answer, answered) = oneshot::channel();
         let (tell, told) = oneshot::channel();
+        let changing = self.changing_members.clone();
         self.run(async move {
+            let asked = async {
+                // Keys of the history go out by who is in the room.
+                let _changing = changing.lock().await;
+                asked.await
+            };
             let result = match asked.await {
                 Err(error) if error.client_api_error_kind().is_some() => {
                     // Perhaps an attempt before did it, and its answer was lost.
@@ -395,7 +401,7 @@ async fn next_sync(mut syncs: watch::Receiver<Syncs>) {
 }
 
 /// The content of a state event as the homeserver has it now: the store can be behind.
-async fn state_now(
+pub(crate) async fn state_now(
     client: &Client,
     room_id: &RoomId,
     event_type: StateEventType,
@@ -418,7 +424,7 @@ async fn state_now(
 }
 
 /// Whether someone is in the room or invited, as the homeserver has it now.
-async fn is_member(client: &Client, room_id: &RoomId, user_id: &UserId) -> Result<bool> {
+pub(crate) async fn is_member(client: &Client, room_id: &RoomId, user_id: &UserId) -> Result<bool> {
     let member = state_now(
         client,
         room_id,

@@ -894,22 +894,16 @@ impl MatrixDevice {
     pub async fn signed_to_device(&self, sink: StreamSink<MatrixToDevice>) {
         let mut messages = self.client().signed_to_device();
         self.runtime.spawn(async move {
-            loop {
-                match messages.recv().await {
-                    Ok(message) => {
-                        let message = MatrixToDevice {
-                            id: message.id,
-                            event_type: message.event_type,
-                            sender: message.sender.to_string(),
-                            device_id: message.device_id.to_string(),
-                            content: message.content.to_string(),
-                        };
-                        if sink.add(message).is_err() {
-                            return;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            while let Some(message) = messages.recv().await {
+                let message = MatrixToDevice {
+                    id: message.id,
+                    event_type: message.event_type,
+                    sender: message.sender.to_string(),
+                    device_id: message.device_id.to_string(),
+                    content: message.content.to_string(),
+                };
+                if sink.add(message).is_err() {
+                    return;
                 }
             }
         });

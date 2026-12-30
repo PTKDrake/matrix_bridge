@@ -1,6 +1,7 @@
 //! Pieces an app needs to share the history of a room its own way, beside what the SDK shares on invite.
 
 use std::{
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime},
@@ -10,16 +11,27 @@ use matrix_sdk::{
     Client, RoomState,
     deserialized_responses::{AlgorithmInfo, EncryptionInfo, RawAnySyncOrStrippedState},
     ruma::{
-        OwnedDeviceId, OwnedUserId, RoomId, UserId,
+        MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId, UserId,
         events::{AnyToDeviceEvent, StateEventType, room::member::MembershipState},
         serde::Raw,
     },
 };
-use matrix_sdk_base::crypto::{encrypt_room_key_export, olm::ExportedRoomKey};
+use matrix_sdk_base::crypto::{
+    encrypt_room_key_export,
+    olm::ExportedRoomKey,
+    store::{
+        CryptoStore,
+        types::{Changes, RoomPendingKeyBundleDetails},
+    },
+};
 use rand::{Rng, distributions::Alphanumeric};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{
+    Mutex,
+    broadcast::{self, error::RecvError},
+    mpsc,
+};
 
 use crate::{
     BridgeClient,
@@ -82,6 +94,10 @@ impl Arrival {
         !event_type.starts_with("m.") && !event_type.starts_with("io.element.")
     }
 
+    fn is_fresh(&self) -> bool {
+        self.received_at.elapsed().is_ok_and(|age| age < KEPT_FOR)
+    }
+
     /// Whether the sender's owner signed it. An error is no answer: the homeserver may have to tell their devices.
     async fn is_signed(&self, client: &Client) -> Result<bool> {
         let (sender, device_id) = (&self.message.sender, &self.message.device_id);
@@ -114,6 +130,7 @@ impl Arrival {
 /// done with them.
 #[derive(Clone)]
 pub(crate) struct Inbox {
+    /// What arrives from now on. Who listens and falls behind reads the store again.
     told: broadcast::Sender<SignedToDevice>,
     /// Held while the kept ones change.
     changing: Arc<Mutex<()>>,
@@ -140,23 +157,60 @@ impl Inbox {
                             .await;
                     }
                     // Checking the sender may ask the homeserver for their devices, which must not hold up the sync.
-                    tokio::spawn(async move { inbox.tell(&client, arrival).await });
+                    tokio::spawn(async move {
+                        if inbox.is_signed(&client, &arrival).await {
+                            let _ = inbox.told.send(arrival.message);
+                        }
+                    });
                 }
             },
         );
         inbox
     }
 
-    async fn tell(&self, client: &Client, arrival: Arrival) {
-        match arrival.is_signed(client).await {
-            Ok(true) => {
-                let _ = self.told.send(arrival.message);
+    /// Drops one that is not. False as well when that cannot be told: it stays for the next one who listens.
+    async fn is_signed(&self, client: &Client, arrival: &Arrival) -> bool {
+        let is_signed = arrival.is_signed(client).await;
+        if matches!(is_signed, Ok(false)) {
+            let _ = self.forget(client, &arrival.message.id).await;
+        }
+        is_signed.unwrap_or(false)
+    }
+
+    /// Tells what is kept, and then what arrives, each message once.
+    async fn follow(
+        &self,
+        client: &Client,
+        mut told: broadcast::Receiver<SignedToDevice>,
+        listener: mpsc::UnboundedSender<SignedToDevice>,
+    ) {
+        // Those kept, which can arrive while they are read.
+        let mut seen = HashSet::new();
+        loop {
+            // It also drops what is too old by now.
+            for arrival in self.change(client, |_| {}).await.unwrap_or_default() {
+                if !seen.contains(&arrival.message.id) && self.is_signed(client, &arrival).await {
+                    seen.insert(arrival.message.id.clone());
+                    if listener.send(arrival.message).is_err() {
+                        return;
+                    }
+                }
             }
-            Ok(false) => {
-                let _ = self.forget(client, &arrival.message.id).await;
+            loop {
+                let message = tokio::select! {
+                    message = told.recv() => message,
+                    () = listener.closed() => return,
+                };
+                match message {
+                    Ok(message) => {
+                        if seen.insert(message.id.clone()) && listener.send(message).is_err() {
+                            return;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => break,
+                    Err(RecvError::Closed) => return,
+                }
             }
-            // It stays for the next one who listens.
-            Err(_) => {}
         }
     }
 
@@ -164,27 +218,29 @@ impl Inbox {
         self.change(client, |kept| {
             kept.retain(|arrival| arrival.message.id != id)
         })
-        .await
+        .await?;
+        Ok(())
     }
 
-    async fn change(&self, client: &Client, change: impl FnOnce(&mut Vec<Arrival>)) -> Result<()> {
+    /// Returns those that are kept now.
+    async fn change(
+        &self,
+        client: &Client,
+        change: impl FnOnce(&mut Vec<Arrival>),
+    ) -> Result<Vec<Arrival>> {
         let _changing = self.changing.lock().await;
         let mut kept = kept(client).await?;
         change(&mut kept);
-        kept.retain(|arrival| {
-            arrival
-                .received_at
-                .elapsed()
-                .is_ok_and(|age| age < KEPT_FOR)
-        });
+        kept.retain(Arrival::is_fresh);
         let too_many = kept.len().saturating_sub(MOST_KEPT);
         kept.drain(..too_many);
-        let kept = serde_json::to_vec(&kept).map_err(sdk)?;
+        let written = serde_json::to_vec(&kept).map_err(sdk)?;
         client
             .state_store()
-            .set_custom_value_no_read(ARRIVALS, kept)
+            .set_custom_value_no_read(ARRIVALS, written)
             .await
-            .map_err(sdk)
+            .map_err(sdk)?;
+        Ok(kept)
     }
 }
 
@@ -207,15 +263,12 @@ fn random_text(length: usize) -> String {
 impl BridgeClient {
     /// Encrypted to-device messages from devices their owners signed; anything else is dropped. Those of the app's own
     /// types come again each time it listens, also after a restart, until `forget_to_device` or for a week.
-    pub fn signed_to_device(&self) -> broadcast::Receiver<SignedToDevice> {
-        let receiver = self.inbox.told.subscribe();
+    pub fn signed_to_device(&self) -> mpsc::UnboundedReceiver<SignedToDevice> {
+        let (listener, messages) = mpsc::unbounded_channel();
         let (client, inbox) = (self.client.clone(), self.inbox.clone());
-        self.run(async move {
-            for arrival in kept(&client).await.unwrap_or_default() {
-                inbox.tell(&client, arrival).await;
-            }
-        });
-        receiver
+        let told = inbox.told.subscribe();
+        self.run(async move { inbox.follow(&client, told, listener).await });
+        messages
     }
 
     /// Drops a message of `signed_to_device` the app is done with.
@@ -250,8 +303,33 @@ impl BridgeClient {
 
     /// Joins a room the user was invited to, taking the history shared with the invitation.
     pub async fn join(&self, room_id: &RoomId) -> Result<()> {
+        // Joining matters more than the history.
+        let _ = self.expect_history(room_id).await;
         self.client.join_room_by_id(room_id).await.map_err(sdk)?;
         Ok(())
+    }
+
+    /// Notes who invited the user, whose history the SDK then takes for a day, also when it comes after the user joined.
+    /// The SDK notes it itself, but only when the homeserver's answer is faster than the sync that tells of the joining.
+    async fn expect_history(&self, room_id: &RoomId) -> Result<()> {
+        let room = self.room(room_id)?;
+        if room.state() != RoomState::Invited {
+            return Ok(());
+        }
+        let Some(inviter) = room.invite_details().await.map_err(sdk)?.inviter else {
+            return Ok(());
+        };
+        let details = RoomPendingKeyBundleDetails {
+            room_id: room_id.to_owned(),
+            invite_accepted_at: MilliSecondsSinceUnixEpoch::now(),
+            inviter: inviter.user_id().to_owned(),
+        };
+        let changes = Changes {
+            rooms_pending_key_bundle: HashMap::from([(room_id.to_owned(), Some(details))]),
+            ..Changes::default()
+        };
+        let store = self.crypto_store().await?;
+        store.save_changes(changes).await.map_err(sdk)
     }
 
     /// The content of a state event of a joined room, for most types with an empty state key, by what the store has.

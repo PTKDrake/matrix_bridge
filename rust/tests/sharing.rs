@@ -13,7 +13,7 @@ use matrix_bridge::{
 };
 use serde_json::{Value, json};
 use support::{Failure, Homeserver, JWT_LOGIN, Proxy, eventually, read, reads, token};
-use tokio::sync::broadcast::Receiver;
+use tokio::sync::mpsc::UnboundedReceiver as Receiver;
 
 const HISTORY: &str = "org.example.room_history";
 
@@ -484,4 +484,192 @@ async fn keys_that_came_while_nobody_listened_wait_in_the_store() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_is_out_gets_no_key() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (person(&server, "an").await, person(&server, "binh").await);
+    let group = group(&an, &[&binh], json!({})).await;
+    an.remove(&group, &id(&binh)).await.unwrap();
+    an.send_text(&group, "không có Bình").await.unwrap();
+    let mut messages = binh.signed_to_device();
+    let binh_id = id(&binh);
+    let share = || an.share_recent_history(&group, &binh_id, 1, HISTORY);
+    assert_eq!(share().await.unwrap(), HistoryDelivery::Undelivered);
+
+    // The homeserver is asked, not the store, which has not heard of the second removal.
+    an.invite(&group, &id(&binh)).await.unwrap();
+    an.stop_sync().await;
+    let removed = json!({ "membership": "leave" });
+    let remove = an.set_room_state(&group, "m.room.member", binh_id.as_str(), &removed);
+    remove.await.unwrap();
+    assert!(is_in(&an, &group, &binh_id).await);
+    assert_eq!(share().await.unwrap(), HistoryDelivery::Undelivered);
+    let nothing = tokio::time::timeout(Duration::from_secs(3), messages.recv()).await;
+    assert!(nothing.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_invitation_gives_no_key_away() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let group = group(&an, &[], json!({})).await;
+    let before = an.send_text(&group, "trước").await.unwrap();
+    proxy.fail("/invite", Failure::Refuse);
+    an.invite_with_history(&group, &id(&binh))
+        .await
+        .unwrap_err();
+    proxy.heal();
+
+    // Invited without the history now, so that must stay closed.
+    an.invite(&group, &id(&binh)).await.unwrap();
+    accept(&binh, &group).await;
+    let after = an.send_text(&group, "sau").await.unwrap();
+    reads(&binh, &group, &after, "sau").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(read(&binh, &group, &before).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_hidden_since_the_last_sync_stays_hidden() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    let chi = server.device_beside(&proxy, "chi", "CHI1").await;
+    binh.create_identity().await.unwrap();
+    chi.create_identity().await.unwrap();
+    let group = group(&an, &[], json!({})).await;
+    let message = an.send_text(&group, "trước").await.unwrap();
+    an.invite(&group, &id(&binh)).await.unwrap();
+    an.stop_sync().await;
+
+    // Whether it still shows is not known.
+    proxy.fail(
+        "/m.room.history_visibility",
+        Failure::Status("400 Bad Request"),
+    );
+    let mut messages = binh.signed_to_device();
+    an.share_recent_history(&group, &id(&binh), 1, HISTORY)
+        .await
+        .unwrap_err();
+    proxy.heal();
+    let hidden = json!({ "history_visibility": "joined" });
+    an.set_room_state(&group, "m.room.history_visibility", "", &hidden)
+        .await
+        .unwrap();
+    let shared = an
+        .share_recent_history(&group, &id(&binh), 1, HISTORY)
+        .await;
+    assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
+    let shared = an.invite_with_history(&group, &id(&chi)).await;
+    assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
+    accept(&chi, &group).await;
+    let nothing = tokio::time::timeout(Duration::from_secs(3), messages.recv()).await;
+    assert!(nothing.is_err());
+    assert_eq!(read(&chi, &group, &message).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_session_is_no_proof_that_keys_went() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let mut others = Vec::new();
+    for name in ["binh", "chi"] {
+        let other = server.device_beside(&proxy, name, name).await;
+        other.create_identity().await.unwrap();
+        others.push(other);
+    }
+    let known = group(&an, &others.iter().collect::<Vec<_>>(), json!({})).await;
+    let hello = an.send_text(&known, "chào").await.unwrap();
+    for other in &others {
+        reads(other, &known, &hello, "chào").await;
+    }
+    let group = group(&an, &[], json!({})).await;
+    an.send_text(&group, "trước").await.unwrap();
+    for (other, path) in others.iter().zip(["/_matrix/media", "/sendToDevice"]) {
+        proxy.failed.lock().unwrap().clear();
+        proxy.fail(path, Failure::Refuse);
+        let shared = an.invite_with_history(&group, &id(other)).await;
+        assert!(!proxy.failed.lock().unwrap().is_empty());
+        assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered, "{path}");
+        proxy.heal();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_joins_before_the_keys_come_reads_them_too() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let group = group(&an, &[], json!({})).await;
+    let message = an.send_text(&group, "trước").await.unwrap();
+    // It is tried again until it goes.
+    proxy.fail("/_matrix/media", Failure::Status("502 Bad Gateway"));
+    let binh_id = id(&binh);
+    let inviting = an.invite_with_history(&group, &binh_id);
+    let joining = async {
+        accept(&binh, &group).await;
+        eventually("the keys are on their way", || async {
+            !proxy.failed.lock().unwrap().is_empty()
+        })
+        .await;
+        assert_eq!(read(&binh, &group, &message).await, None);
+        proxy.heal();
+    };
+    let (shared, ()) = tokio::join!(inviting, joining);
+    assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
+    reads(&binh, &group, &message, "trước").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_listener_gets_what_is_kept_once_and_nothing_old() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (person(&server, "an").await, person(&server, "binh").await);
+    let group = group(&an, &[], json!({})).await;
+    an.send_text(&group, "trước").await.unwrap();
+    an.invite(&group, &id(&binh)).await.unwrap();
+    let mut first = binh.signed_to_device();
+    let share = || async {
+        let shared = an
+            .share_recent_history(&group, &id(&binh), 1, HISTORY)
+            .await;
+        assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
+    };
+    share().await;
+    next(&mut first).await;
+
+    // As many as are kept, of which one is too old.
+    let (store, key) = (binh.sdk().state_store(), b"matrix_bridge.to_device");
+    let kept = || async { store.get_custom_value(key).await.unwrap().unwrap() };
+    let one: Value = serde_json::from_slice(&kept().await).unwrap();
+    let mut many = vec![one[0].clone(); 100];
+    for (number, message) in many.iter_mut().enumerate() {
+        message["message"]["id"] = json!(number.to_string());
+    }
+    let week = Duration::from_secs(8 * 24 * 60 * 60);
+    many[0]["received_at"] = json!(std::time::SystemTime::now() - week);
+    let many = serde_json::to_vec(&many).unwrap();
+    store.set_custom_value_no_read(key, many).await.unwrap();
+    let mut slow = binh.signed_to_device();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    share().await;
+    for number in 1..100 {
+        assert_eq!(next(&mut slow).await.id, number.to_string());
+    }
+    // Then what came meanwhile, which is all the first one hears.
+    let new = next(&mut slow).await.id;
+    assert_eq!(next(&mut first).await.id, new);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(slow.try_recv().is_err() && first.try_recv().is_err());
+    let kept: Vec<Value> = serde_json::from_slice(&kept().await).unwrap();
+    assert_eq!(kept.len(), 100);
+    assert_eq!(kept[0]["message"]["id"], "1");
 }

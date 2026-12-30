@@ -252,7 +252,7 @@ async fn joins(app: &BridgeClient, room: &RoomId) {
 }
 
 async fn next_of(
-    messages: &mut tokio::sync::broadcast::Receiver<SignedToDevice>,
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<SignedToDevice>,
     event_type: &str,
 ) -> SignedToDevice {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
