@@ -6,7 +6,7 @@ use std::time::Duration;
 use matrix_sdk::{
     config::RequestConfig,
     ruma::{
-        EventId, OwnedUserId, RoomId, TransactionId,
+        EventId, OwnedUserId, RoomId, TransactionId, UserId,
         api::client::{
             config::{get_room_account_data, set_room_account_data},
             message::send_message_event,
@@ -20,6 +20,7 @@ use matrix_sdk::{
             StateEventType, TimelineEventType,
             reaction::ReactionEventContent,
             relation::{Annotation, RelationType},
+            room::member::MembershipState,
         },
         uint,
     },
@@ -30,6 +31,7 @@ use crate::{
     BridgeClient,
     account_data::object,
     error::{BridgeError, Result, sdk},
+    groups::is_active,
 };
 
 /// The user waits for the answer, so it comes soon, also when the network is gone.
@@ -74,7 +76,7 @@ impl BridgeClient {
     }
 
     /// Replaces the state event with this state key, for most types an empty one; `rooms` tells it after the next sync.
-    /// State is never encrypted.
+    /// State is never encrypted. One that lets someone in or out holds what is sent, as `invite` and `remove` do.
     pub async fn set_room_state(
         &self,
         room_id: &RoomId,
@@ -88,6 +90,12 @@ impl BridgeClient {
             state_key.to_owned(),
             object(content)?,
         );
+        if request.event_type == StateEventType::RoomMember {
+            let user_id = UserId::parse(state_key).map_err(sdk)?;
+            let membership = content["membership"].as_str().map(MembershipState::from);
+            let is_in = is_active(membership.as_ref());
+            return self.set_member(room_id, &user_id, request, is_in).await;
+        }
         self.client
             .send(request)
             .with_request_config(soon())
@@ -218,7 +226,7 @@ impl BridgeClient {
         Ok(())
     }
 
-    fn user_id(&self) -> Result<OwnedUserId> {
+    pub(crate) fn user_id(&self) -> Result<OwnedUserId> {
         self.client
             .user_id()
             .map(ToOwned::to_owned)
