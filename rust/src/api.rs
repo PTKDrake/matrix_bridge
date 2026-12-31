@@ -606,6 +606,22 @@ impl MatrixDevice {
             .map(|content| content.to_string()))
     }
 
+    /// As `room_state`, by what the homeserver has now: for a change that keeps the rest of the content, as the store can
+    /// be behind. It fails without an answer.
+    pub async fn latest_room_state(
+        &self,
+        room_id: String,
+        event_type: String,
+        state_key: String,
+    ) -> Answer<Option<String>> {
+        let room_id = RoomId::parse(room_id).map_err(invalid)?;
+        Ok(self
+            .client()
+            .latest_room_state(&room_id, &event_type, &state_key)
+            .await?
+            .map(|content| content.to_string()))
+    }
+
     pub async fn may_invite(&self, room_id: String, user_id: String) -> Answer<bool> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         let user_id = UserId::parse(user_id).map_err(invalid)?;

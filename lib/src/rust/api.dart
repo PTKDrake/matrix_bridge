@@ -142,6 +142,14 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// Joins a room the user was invited to, with the history shared with the invitation.
   Future<void> join({required String roomId});
 
+  /// As `room_state`, by what the homeserver has now: for a change that keeps the rest of the content, as the store can
+  /// be behind. It fails without an answer.
+  Future<String?> latestRoomState({
+    required String roomId,
+    required String eventType,
+    required String stateKey,
+  });
+
   /// Leaves a room, or declines an invitation, and drops what the store has of it: at once, or as soon as the homeserver
   /// can be asked to forget it. Only this room, not those it replaced. Calling it again after an error is fine.
   Future<void> leave({required String roomId});

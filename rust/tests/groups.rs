@@ -849,3 +849,32 @@ async fn a_refused_leave_is_an_error() {
     proxy.fail("/leave", Failure::Refuse);
     an.leave(&group).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_latest_state_is_known_before_a_sync_tells_of_it() {
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let [an] = people(&server, ["an"]).await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let group = an
+        .create_group(None, vec![id(&binh)], &levels())
+        .await
+        .unwrap();
+    accept(&binh, &group).await;
+    let latest = an.latest_room_state(&group, REQUEST, "").await;
+    assert_eq!(latest.unwrap(), None);
+
+    proxy.fail("/sync", Failure::Hold);
+    for number in 1..=2 {
+        let content = json!({ "number": number });
+        binh.set_room_state(&group, REQUEST, "", &content)
+            .await
+            .unwrap();
+    }
+    let latest = an.latest_room_state(&group, REQUEST, "").await;
+    assert_eq!(latest.unwrap(), Some(json!({ "number": 2 })));
+    // No answer is no empty state.
+    proxy.fail("/state/", Failure::Status("502 Bad Gateway"));
+    assert!(an.latest_room_state(&group, REQUEST, "").await.is_err());
+}
