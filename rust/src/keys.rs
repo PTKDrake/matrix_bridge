@@ -94,10 +94,10 @@ impl KeyStore {
     }
 }
 
-/// One key of two copies, by the table of `Store::merge_received_group_session` in matrix-sdk-crypto 0.21.0: the ratchet that
-/// opens more, and all else, as who made the key and whether it may be shared, from the copy that was known first unless
-/// more is known about the sender of the new one. To be compared with that table at each update of the SDK, and with what
-/// else writes a key it has: in 0.21.0 only to tell more about its sender.
+/// One key of two copies, by the table of `Store::merge_received_group_session` in matrix-sdk-crypto 0.21.0. The ratchet is
+/// the one that opens more. All else, as who made the key and whether it may be shared, is of the copy that tells more about
+/// the sender; when both tell as much, of the one that opens more, or else of the one known first. To be compared with that
+/// table at each update of the SDK, and with what else writes a key it has: in 0.21.0 only to tell more about its sender.
 async fn better(
     new: InboundGroupSession,
     known: InboundGroupSession,
