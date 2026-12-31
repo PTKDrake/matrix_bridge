@@ -6,7 +6,8 @@ use matrix_bridge::{
 };
 use serde_json::json;
 use support::{
-    Homeserver, JWT_LOGIN, encrypted_room, eventually, file, invite, read, reads, token,
+    Failure, Homeserver, JWT_LOGIN, Proxy, encrypted_room, eventually, file, invite, read, reads,
+    token,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1099,6 +1100,48 @@ async fn a_device_without_the_key_of_the_backup_makes_no_recovery_key() {
     let key = new.new_recovery_key().await.unwrap();
     assert!(new.recovery_key_id(&key).await.unwrap().is_some());
     brings_back(&server, "AN4", &key, &room, &sent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_that_come_from_a_replaced_backup_go_into_the_new_one() {
+    const DOWNLOAD: &str = "GET /_matrix/client/v3/room_keys/keys/";
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let binh = server.device("binh", "BINH1").await;
+    binh.create_identity().await.unwrap();
+    let old = server.device("an", "AN1").await;
+    let key = old.create_identity().await.unwrap();
+    let room = encrypted_room(&old, &binh).await;
+    let sent = old.send_text(&room, "lịch sử").await.unwrap();
+    let backups = old.sdk().encryption().backups();
+    backups.wait_for_steady_state().await.unwrap();
+    // It would put the key into the new backup itself.
+    old.stop_sync().await;
+    drop(backups);
+    drop(old);
+
+    proxy.fail(DOWNLOAD, Failure::HoldAnswer);
+    let new = server.device("an", "AN2").await;
+    new.recover(&key).await.unwrap();
+    let backups = new.sdk().encryption().backups();
+    let replacing = async {
+        eventually("the old backup answers", || async {
+            let requests = proxy.failed.lock().unwrap();
+            requests.iter().any(|request| request.ends_with("answered"))
+        })
+        .await;
+        backups.disable_and_delete().await.unwrap();
+        backups.create().await.unwrap();
+        assert_eq!(read(&new, &room, &sent).await, None);
+        proxy.heal();
+    };
+    let (downloaded, ()) = tokio::join!(backups.download_room_keys_for_room(&room), replacing);
+    downloaded.unwrap();
+    reads(&new, &room, &sent, "lịch sử").await;
+    backups.wait_for_steady_state().await.unwrap();
+    let key = new.new_recovery_key().await.unwrap();
+    new.stop_sync().await;
+    brings_back(&server, "AN3", &key, &room, &sent).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
