@@ -48,6 +48,7 @@ use crate::{
     groups::keep_forgetting,
     history::Inbox,
     identities::changed_identities,
+    keys::open_stores,
     sending::{SendingGate, keep_sending},
     verification::{Incoming, IncomingVerification, listen},
 };
@@ -150,9 +151,10 @@ impl BridgeClient {
     /// SDK for signed senders would also drop, for good, the history a person not met before shares with an
     /// invitation: it arrives before their devices are known.
     pub async fn open(config: ClientConfig) -> Result<Self> {
+        let stores = open_stores(&config.store_path, &config.store_key).await?;
         let client = Client::builder()
             .homeserver_url(config.homeserver_url)
-            .sqlite_store(&config.store_path, Some(&config.store_key))
+            .store_config(stores)
             .with_room_key_recipient_strategy(CollectStrategy::IdentityBasedStrategy)
             .with_decryption_settings(DecryptionSettings {
                 sender_device_trust_requirement: TrustRequirement::Untrusted,

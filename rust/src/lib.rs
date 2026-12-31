@@ -22,6 +22,7 @@ mod frb_generated;
 mod groups;
 mod history;
 mod identities;
+mod keys;
 mod push_rules;
 mod rooms;
 mod sending;
