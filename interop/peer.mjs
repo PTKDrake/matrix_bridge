@@ -22,6 +22,7 @@ let secret = null;
 let request = null;
 let qr = null;
 let verifying = null;
+const histories = [];
 
 const wait = async (what, check) => {
   for (let i = 0; i < 120; i++) {
@@ -122,8 +123,14 @@ const commands = {
     crypto.setDeviceIsolationMode(new OnlySignedDevicesIsolationMode());
     crypto.globalBlacklistUnverifiedDevices = false;
     client.on('crypto.verificationRequestReceived', (received) => (request = received));
-    client.on('RoomMember.membership', (event, member) => {
-      if (member.userId === userId && member.membership === 'invite') void client.joinRoom(member.roomId);
+    client.on('receivedToDeviceMessage', ({ encryptionInfo, message }) => {
+      if (message.type === ROOM_HISTORY && encryptionInfo?.sender === message.sender) histories.push(message.content);
+    });
+    client.on('RoomMember.membership', async (event, member) => {
+      if (member.userId !== userId || member.membership !== 'invite') return;
+      // The client reads who invited from the room, which it keeps only after this event, to take the history from them.
+      await wait('the invitation', () => client.getRoom(member.roomId)?.getMember(userId));
+      await client.joinRoom(member.roomId);
     });
     await client.startClient({ initialSyncLimit: 50 });
     await wait('the first sync', () => client.isInitialSyncComplete());
@@ -161,7 +168,12 @@ const commands = {
     return (await client.sendTextMessage(roomId, body)).event_id;
   },
   async read({ eventId, roomId }) {
-    const event = client.getRoom(roomId)?.findEventById(eventId);
+    const room = client.getRoom(roomId);
+    let event = room?.findEventById(eventId);
+    if (!event && room) {
+      await client.scrollback(room, 50);
+      event = room.findEventById(eventId);
+    }
     if (!event) return null;
     await client.decryptEventIfNeeded(event);
     if (event.isDecryptionFailure()) {
@@ -207,6 +219,13 @@ const commands = {
       }));
     if (keys.length === 0) throw new Error('no key to share');
     await sendEncrypted(ROOM_HISTORY, userId, { keys, room_id: roomId });
+  },
+  /** Imports the keys someone shared of a room this device is in, and returns how many there were. */
+  async takeHistory({ roomId }) {
+    const { keys } = await wait('the history', () => histories.find((history) => history.room_id === roomId));
+    await wait('the room', () => client.getRoom(roomId)?.getMyMembership() === 'join');
+    await crypto.importRoomKeys(keys);
+    return keys.length;
   },
   async sendToDevice({ content, type, userId }) {
     await sendEncrypted(type, userId, content);

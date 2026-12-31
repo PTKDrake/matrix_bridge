@@ -46,6 +46,7 @@ use crate::{
     devices::keep_asking_for_secrets,
     error::{BridgeError, Result, sdk},
     groups::keep_forgetting,
+    history::Inbox,
     identities::changed_identities,
     sending::{SendingGate, keep_sending},
     verification::{Incoming, IncomingVerification, listen},
@@ -117,13 +118,15 @@ pub struct BridgeClient {
     incoming: Arc<Incoming>,
     /// The verification this device last asked for.
     pub(crate) asked: tokio::sync::Mutex<Option<VerificationRequest>>,
-    pub(crate) signed: broadcast::Sender<crate::history::SignedToDevice>,
+    pub(crate) inbox: Inbox,
     /// Holds the stores, and the brief files `import_room_keys` needs.
     pub(crate) store_path: PathBuf,
     store_key: String,
     sync: std::sync::Mutex<Option<JoinHandle<()>>>,
     sync_state: watch::Sender<SyncState>,
     pub(crate) syncs: watch::Sender<Syncs>,
+    /// Held while the homeserver is asked to let someone in or out, and while keys go to someone because they are in.
+    pub(crate) changing_members: Arc<tokio::sync::Mutex<()>>,
     /// Held while a room is forgotten.
     pub(crate) forgetting: Arc<tokio::sync::Mutex<()>>,
     pub(crate) rooms: std::sync::Mutex<Option<JoinHandle<()>>>,
@@ -176,19 +179,19 @@ impl BridgeClient {
         client.send_queue().set_enabled(false).await;
         let incoming = Arc::new(Incoming::new());
         listen(&client, Arc::downgrade(&incoming));
-        let (signed, _) = broadcast::channel(64);
-        crate::history::listen(&client, signed.clone());
+        let inbox = Inbox::listen(&client);
 
         Ok(Self {
             client,
             incoming,
             asked: tokio::sync::Mutex::default(),
-            signed,
+            inbox,
             store_path: config.store_path,
             store_key: config.store_key,
             sync: std::sync::Mutex::new(None),
             sync_state: watch::Sender::new(SyncState::Waiting),
             syncs: watch::Sender::default(),
+            changing_members: Arc::default(),
             forgetting: Arc::default(),
             rooms: std::sync::Mutex::new(None),
             timelines: std::sync::Mutex::default(),
@@ -614,8 +617,7 @@ impl BridgeClient {
         let recovery = self.client.encryption().recovery();
         if let Some(backup) = self.current_backup().await? {
             // The SDK learns only at its next upload that another device replaced the backup.
-            let store = SqliteCryptoStore::open(&self.store_path, Some(&self.store_key));
-            let store = store.await.map_err(sdk)?;
+            let store = self.crypto_store().await?;
             let held = store.load_backup_keys().await.map_err(sdk)?;
             if !held
                 .decryption_key
@@ -814,6 +816,15 @@ impl BridgeClient {
                 self.client.sync_once(settings).await.map_err(sdk)?;
             }
         }
+    }
+
+    /// The store of the keys, beside the SDK, which does not give them out. For reading, except for `expect_history`.
+    pub(crate) async fn crypto_store(&self) -> Result<SqliteCryptoStore> {
+        let store = SqliteCryptoStore::open(&self.store_path, Some(&self.store_key));
+        let store = store.await.map_err(sdk)?;
+        // It opens no Olm session before it has this.
+        store.load_account().await.map_err(sdk)?;
+        Ok(store)
     }
 
     fn is_syncing(&self) -> bool {

@@ -279,6 +279,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MatrixFileThumbnail dco_decode_matrix_file_thumbnail(dynamic raw);
 
   @protected
+  MatrixHistoryDelivery dco_decode_matrix_history_delivery(dynamic raw);
+
+  @protected
   MatrixLastMessage dco_decode_matrix_last_message(dynamic raw);
 
   @protected
@@ -661,6 +664,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MatrixFileThumbnail sse_decode_matrix_file_thumbnail(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MatrixHistoryDelivery sse_decode_matrix_history_delivery(
     SseDeserializer deserializer,
   );
 
@@ -1143,6 +1151,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_matrix_file_thumbnail(
     MatrixFileThumbnail self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_matrix_history_delivery(
+    MatrixHistoryDelivery self,
     SseSerializer serializer,
   );
 

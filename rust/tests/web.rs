@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use matrix_bridge::{
-    BridgeClient, DeviceTrust, SignedToDevice,
+    BridgeClient, DeviceTrust, HistoryDelivery, SignedToDevice,
     matrix_sdk::ruma::{RoomId, UserId},
 };
 use serde_json::{Value, json};
@@ -252,7 +252,7 @@ async fn joins(app: &BridgeClient, room: &RoomId) {
 }
 
 async fn next_of(
-    messages: &mut tokio::sync::broadcast::Receiver<SignedToDevice>,
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<SignedToDevice>,
     event_type: &str,
 ) -> SignedToDevice {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -409,6 +409,45 @@ async fn messages_from_a_device_its_owner_did_not_sign_never_reach_the_app() {
     while let Ok(message) = messages.try_recv() {
         assert_ne!(message.sender, "@chi:bridge.test", "{message:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_web_reads_the_whole_history_the_app_shares_when_inviting() {
+    let server = Homeserver::start().await;
+    let app = server.device("an", "APP1").await;
+    app.create_identity().await.unwrap();
+    let web = Web::start(&server, "binh", "WEB1").await;
+    web.call("createIdentity", json!({})).await;
+    let room = app.create_group(None, vec![], &json!({})).await.unwrap();
+    let before = app.send_text(&room, "trước khi Bình vào").await.unwrap();
+
+    let binh = UserId::parse("@binh:bridge.test").unwrap();
+    let shared = app.invite_with_history(&room, &binh).await.unwrap();
+    assert_eq!(shared, HistoryDelivery::Delivered);
+    web.reads(room.as_str(), &before, "trước khi Bình vào")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_web_takes_the_latest_messages_the_app_shares_and_nothing_before() {
+    let server = Homeserver::start().await;
+    let app = server.device("an", "APP1").await;
+    app.create_identity().await.unwrap();
+    let web = Web::start(&server, "binh", "WEB1").await;
+    web.call("createIdentity", json!({})).await;
+    let room = app.create_group(None, vec![], &json!({})).await.unwrap();
+    let older = app.send_text(&room, "cũ").await.unwrap();
+    let latest = app.send_text(&room, "mới").await.unwrap();
+
+    let binh = UserId::parse("@binh:bridge.test").unwrap();
+    app.invite(&room, &binh).await.unwrap();
+    let shared = app.share_recent_history(&room, &binh, 1, ROOM_HISTORY);
+    assert_eq!(shared.await.unwrap(), HistoryDelivery::Delivered);
+    let taken = web.call("takeHistory", json!({ "roomId": room })).await;
+    assert_eq!(taken, json!(1));
+    web.reads(room.as_str(), &latest, "mới").await;
+    let read = web.call("read", json!({ "roomId": room, "eventId": older }));
+    assert_eq!(read.await, Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

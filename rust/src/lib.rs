@@ -25,6 +25,7 @@ mod identities;
 mod push_rules;
 mod rooms;
 mod sending;
+mod sharing;
 mod timeline;
 mod verification;
 
@@ -38,5 +39,6 @@ pub use matrix_sdk;
 pub use push_rules::PushRuleKind;
 pub use rooms::{LastMessage, RoomMember, RoomSummary, RoomsRequest, RoomsUpdate, StateContent};
 pub use sending::{Draft, FileThumbnail, OutgoingFile, PendingMessage, PendingState};
+pub use sharing::HistoryDelivery;
 pub use timeline::{Reaction, Reader, TakenBack, TimelineItem, TimelineUpdate};
 pub use verification::{IncomingVerification, QrFlow, VerificationFlow};
