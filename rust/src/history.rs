@@ -39,6 +39,7 @@ use tokio::{
 use crate::{
     BridgeClient,
     error::{BridgeError, Result, sdk},
+    groups::state_now,
 };
 
 /// The arrivals the app has not forgotten, in the store.
@@ -384,6 +385,17 @@ impl BridgeClient {
                 _ => None,
             },
         )
+    }
+
+    /// The content of a state event as the homeserver has it now, for a change that keeps the rest of it: the store can be
+    /// behind. It fails without an answer.
+    pub async fn latest_room_state(
+        &self,
+        room_id: &RoomId,
+        event_type: &str,
+        state_key: &str,
+    ) -> Result<Option<Value>> {
+        state_now(&self.client, room_id, event_type.into(), state_key).await
     }
 
     /// Whether a user is a member of a joined room and may invite others into it.
