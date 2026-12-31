@@ -333,6 +333,8 @@ pub enum Failure {
     Refuse,
     /// It passes once something else fails, or nothing.
     Hold,
+    /// It passes, and its answer is held as above. `failed` has it once more, with "answered", when the answer is there.
+    HoldAnswer,
     /// It passes, and a challenge is answered for this user: as a homeserver that asks for no authentication.
     Authorize(&'static str),
 }
@@ -395,17 +397,25 @@ async fn pass(
     if let Some((part, failure)) = failure
         && request.contains(&part)
     {
-        failed.lock().unwrap().push(request);
+        failed.lock().unwrap().push(request.clone());
+        let released = async || {
+            let is_held = || {
+                let failing = failing.lock().unwrap();
+                failing.as_ref().is_some_and(|(now, _)| *now == part)
+            };
+            while is_held() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
         match failure {
             Failure::Break => return None,
-            Failure::Hold => {
-                let is_held = || {
-                    let failing = failing.lock().unwrap();
-                    failing.as_ref().is_some_and(|(now, _)| *now == part)
-                };
-                while is_held() {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
+            Failure::Hold => released().await,
+            Failure::HoldAnswer => {
+                let answer = exchange(homeserver, &head, &serde_json::Value::Null).await?;
+                failed.lock().unwrap().push(format!("{request} answered"));
+                released().await;
+                client.write_all(answer.as_bytes()).await.ok()?;
+                return None;
             }
             Failure::Authorize(user) => {
                 let length = head.lines().find_map(|line| {

@@ -58,7 +58,8 @@ struct KeyStore {
     store: SqliteCryptoStore,
     /// Held from reading the keys there are until the new ones are written.
     writing: Mutex<()>,
-    /// The first index of each key as it was last read for the backup, by session ID.
+    /// The first index of each key as it was last read for the backup, by session ID. One reading is enough: the SDK has
+    /// one upload at a time (`BackupMachine::pending_backup` in matrix-sdk-crypto 0.21.0), and reads the next keys after it.
     in_backup: Mutex<HashMap<String, u32>>,
 }
 
@@ -145,10 +146,16 @@ macro_rules! key_store {
                 &self,
                 mut changes: Changes,
             ) -> std::result::Result<(), CryptoStoreError> {
-                if changes.inbound_group_sessions.is_empty() {
+                if changes.inbound_group_sessions.is_empty() && changes.backup_version.is_none() {
                     return Ok(self.store.save_changes(changes).await?);
                 }
                 let _writing = self.writing.lock().await;
+                // The SDK resets this before it writes the new version. Keys from the old backup may have come in between.
+                if changes.backup_version.is_some()
+                    && changes.backup_version != self.store.load_backup_keys().await?.backup_version
+                {
+                    self.store.reset_backup_state().await?;
+                }
                 changes.inbound_group_sessions =
                     self.keep_better(changes.inbound_group_sessions).await?;
                 Ok(self.store.save_changes(changes).await?)
@@ -157,9 +164,17 @@ macro_rules! key_store {
             async fn save_inbound_group_sessions(
                 &self,
                 sessions: Vec<InboundGroupSession>,
-                backed_up_to_version: Option<&str>,
+                mut backed_up_to_version: Option<&str>,
             ) -> std::result::Result<(), CryptoStoreError> {
                 let _writing = self.writing.lock().await;
+                // The backup may have been replaced while its keys were on their way, and the new one does not have them.
+                if backed_up_to_version.is_some()
+                    && backed_up_to_version
+                        != self.store.load_backup_keys().await?.backup_version.as_deref()
+                {
+                    backed_up_to_version = None;
+                    sessions.iter().for_each(InboundGroupSession::reset_backup_state);
+                }
                 let sessions = self.keep_better(sessions).await?;
                 Ok(self.store.save_inbound_group_sessions(sessions, backed_up_to_version).await?)
             }
@@ -544,5 +559,50 @@ mod tests {
         let kept = stored(&store, &whole).await;
         assert_eq!(kept.sender_data.to_type(), SenderDataType::SenderVerified);
         assert!(!kept.backed_up());
+    }
+
+    async fn use_backup(store: &KeyStore, version: &str) {
+        let changes = Changes {
+            backup_version: Some(version.to_owned()),
+            ..Changes::default()
+        };
+        store.save_changes(changes).await.expect("it is written");
+    }
+
+    async fn download(store: &KeyStore, version: &str) -> InboundGroupSession {
+        let (whole, _) = key(0);
+        whole.mark_as_backed_up();
+        store
+            .save_inbound_group_sessions(vec![whole.clone()], Some(version))
+            .await
+            .expect("the keys are written");
+        stored(store, &whole).await
+    }
+
+    #[tokio::test]
+    async fn a_key_of_the_backup_in_use_is_not_uploaded_again() {
+        let (_directory, store) = store().await;
+        use_backup(&store, "1").await;
+        assert!(download(&store, "1").await.backed_up());
+        use_backup(&store, "1").await;
+        let left = store.inbound_group_sessions_for_backup("1", 100).await;
+        assert!(left.expect("the store answers").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_key_of_a_replaced_backup_is_uploaded_to_the_new_one() {
+        let (_directory, store) = store().await;
+        use_backup(&store, "1").await;
+        // One comes after the SDK reset the marks, and before it writes the new version. The other comes later.
+        store
+            .reset_backup_state()
+            .await
+            .expect("the marks are gone");
+        download(&store, "1").await;
+        use_backup(&store, "2").await;
+        assert!(!download(&store, "1").await.backed_up());
+
+        let left = store.inbound_group_sessions_for_backup("2", 100).await;
+        assert_eq!(left.expect("the store answers").len(), 2);
     }
 }
