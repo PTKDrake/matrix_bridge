@@ -147,6 +147,44 @@ async fn two_copies_of_a_key_in_one_import_open_what_the_better_opens() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_opens_more_during_an_upload_is_uploaded_too() {
+    const UPLOAD: &str = "PUT /_matrix/client/v3/room_keys/keys";
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = server.device_beside(&proxy, "an", "AN1").await;
+    an.create_identity().await.unwrap();
+    let binh = server.device("binh", "BINH1").await;
+    let recovery = binh.create_identity().await.unwrap();
+    let group = group(&an, &[], json!({})).await;
+    let first = an.send_text(&group, "một").await.unwrap();
+    let second = an.send_text(&group, "hai").await.unwrap();
+    let mut messages = binh.signed_to_device();
+    an.invite(&group, &id(&binh)).await.unwrap();
+    accept(&binh, &group).await;
+    let backups = binh.sdk().encryption().backups();
+    backups.wait_for_steady_state().await.unwrap();
+
+    proxy.fail(UPLOAD, Failure::Hold);
+    for count in [1, 2] {
+        an.share_recent_history(&group, &id(&binh), count, HISTORY, None)
+            .await
+            .unwrap();
+        assert_eq!(take(&binh, &mut messages).await, 1);
+        held(&proxy, UPLOAD).await;
+    }
+    proxy.heal();
+    backups.wait_for_steady_state().await.unwrap();
+    drop(backups);
+    drop(binh);
+
+    // It has nothing but the backup.
+    let new = server.device("binh", "BINH2").await;
+    new.recover(&recovery).await.unwrap();
+    reads(&new, &group, &second, "hai").await;
+    reads(&new, &group, &first, "một").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_was_taken_back_or_cannot_be_read_counts() {
     let server = Homeserver::start().await;
     let (an, binh, chi) = (
