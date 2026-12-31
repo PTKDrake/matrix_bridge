@@ -54,7 +54,8 @@ pub enum HistoryDelivery {
     Delivered,
     /// This device has no key it could share.
     Empty,
-    /// No device of the person gets the keys, or the room does not show its history to new members.
+    /// No device of the person has all the keys, or the room does not show or share its history. What went before that
+    /// was known, or to a device that did not get the rest, stays with them.
     Undelivered,
 }
 
@@ -66,10 +67,14 @@ impl BridgeClient {
     ///
     /// When only the history fails they are invited all the same, and the answer is `Undelivered`, as it is for someone in
     /// the room or invited already: `share_recent_history` is for them.
+    ///
+    /// `setting` is the type of a state event by which the people of a room allow this, if the app has one: a room that has
+    /// it, with an empty state key, shares nothing unless its `allowed` is true at the moment the keys would go.
     pub async fn invite_with_history(
         &self,
         room_id: &RoomId,
         user_id: &UserId,
+        setting: Option<&str>,
     ) -> Result<HistoryDelivery> {
         self.require_verified().await?;
         let room = self.room(room_id)?;
@@ -86,13 +91,18 @@ impl BridgeClient {
         if invited.try_recv().is_err() {
             return Ok(HistoryDelivery::Undelivered);
         }
-        let shared = timeout(SHARE_TIMEOUT, self.share_all(&room, user_id)).await;
+        let shared = timeout(SHARE_TIMEOUT, self.share_all(&room, user_id, setting)).await;
         Ok(shared
             .unwrap_or(Err(BridgeError::SyncTimeout))
             .unwrap_or(HistoryDelivery::Undelivered))
     }
 
-    async fn share_all(&self, room: &Room, user_id: &UserId) -> Result<HistoryDelivery> {
+    async fn share_all(
+        &self,
+        room: &Room,
+        user_id: &UserId,
+        setting: Option<&str>,
+    ) -> Result<HistoryDelivery> {
         let room_id = room.room_id();
         let encryption = self.client.encryption();
         let backups = encryption.backups();
@@ -109,7 +119,8 @@ impl BridgeClient {
             .await
             .map_err(sdk)?;
         let content = json!({ "room_id": room_id, "file": file });
-        self.deliver(room, user_id, RoomKeyBundleContent::EVENT_TYPE, &[content])
+        let event_type = RoomKeyBundleContent::EVENT_TYPE;
+        self.deliver(room, user_id, setting, event_type, &[content])
             .await
     }
 
@@ -143,28 +154,30 @@ impl BridgeClient {
         Ok(bundle)
     }
 
-    /// Sends keys to the devices the person signed, when the homeserver says at that moment that the person is in the room
-    /// or invited, and that the room shows its history to them: the store can be behind. This device removes nobody
-    /// between that answer and the last message.
+    /// Sends keys to the devices the person signed. Right before each message the homeserver is asked whether the person is
+    /// in the room or invited, and whether the room shows and shares its history: the store can be behind, and all of it can
+    /// change while the message before is sent. This device removes nobody between that answer and the message.
     async fn deliver(
         &self,
         room: &Room,
         user_id: &UserId,
+        setting: Option<&str>,
         event_type: &str,
         contents: &[Value],
     ) -> Result<HistoryDelivery> {
         let _members = self.changing_members.lock().await;
-        if !is_member(&self.client, room.room_id(), user_id).await?
-            || !shows_history(&self.client, room.room_id()).await?
-        {
-            return Ok(HistoryDelivery::Undelivered);
-        }
         // Again, as finding and uploading the keys can take a while.
         self.refuse_changed_identity(room, user_id).await?;
         let mut devices = self.signed_devices(user_id).await?;
         for content in contents {
             if devices.is_empty() {
                 break;
+            }
+            if !is_member(&self.client, room.room_id(), user_id).await?
+                || !shows_history(&self.client, room.room_id()).await?
+                || !allows_sharing(&self.client, room.room_id(), setting).await?
+            {
+                return Ok(HistoryDelivery::Undelivered);
             }
             let content = Raw::new(content).map_err(sdk)?;
             let missed = self
@@ -197,15 +210,16 @@ impl BridgeClient {
     /// encrypted to-device messages of `event_type`, with the `room_id` and the `keys` `import_room_keys` takes.
     ///
     /// Messages are `m.room.message` and `m.sticker`. An edit is none, while one that was taken back, or that this device
-    /// cannot read, counts: less than was asked for may be shared, and never more.
+    /// cannot read, counts: less than was asked for may be shared, and never more. `setting` is as for `invite_with_history`.
     pub async fn share_recent_history(
         &self,
         room_id: &RoomId,
         user_id: &UserId,
         count: u32,
         event_type: &str,
+        setting: Option<&str>,
     ) -> Result<HistoryDelivery> {
-        let shared = self.share_recent(room_id, user_id, count, event_type);
+        let shared = self.share_recent(room_id, user_id, count, event_type, setting);
         timeout(SHARE_TIMEOUT, shared)
             .await
             .unwrap_or(Err(BridgeError::SyncTimeout))
@@ -217,6 +231,7 @@ impl BridgeClient {
         user_id: &UserId,
         count: u32,
         event_type: &str,
+        setting: Option<&str>,
     ) -> Result<HistoryDelivery> {
         self.require_verified().await?;
         let room = self.room(room_id)?;
@@ -229,7 +244,8 @@ impl BridgeClient {
             .chunks(KEYS_PER_MESSAGE)
             .map(|keys| json!({ "room_id": room_id, "keys": keys }))
             .collect();
-        self.deliver(&room, user_id, event_type, &contents).await
+        self.deliver(&room, user_id, setting, event_type, &contents)
+            .await
     }
 
     /// The keys this device has of the latest `count` messages, each from the first of them on.
@@ -348,6 +364,15 @@ async fn shows_history(client: &Client, room_id: &RoomId) -> Result<bool> {
             Some("shared" | "world_readable")
         )
     }))
+}
+
+/// Whether the setting the app has for this, if it has one, lets the history be shared.
+async fn allows_sharing(client: &Client, room_id: &RoomId, setting: Option<&str>) -> Result<bool> {
+    let Some(setting) = setting else {
+        return Ok(true);
+    };
+    let content = state_now(client, room_id, setting.into(), "").await?;
+    Ok(content.is_none_or(|content| content["allowed"] == true))
 }
 
 /// Whether an encrypted event is a message as people see it, or may be one.

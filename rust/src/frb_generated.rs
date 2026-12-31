@@ -1489,6 +1489,7 @@ fn wire__crate__api__MatrixDevice_invite_with_history_impl(
             >>::sse_decode(&mut deserializer);
             let api_room_id = <String>::sse_decode(&mut deserializer);
             let api_user_id = <String>::sse_decode(&mut deserializer);
+            let api_setting = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::MatrixException>(
@@ -1514,6 +1515,7 @@ fn wire__crate__api__MatrixDevice_invite_with_history_impl(
                             &*api_that_guard,
                             api_room_id,
                             api_user_id,
+                            api_setting,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -3632,6 +3634,7 @@ fn wire__crate__api__MatrixDevice_share_recent_history_impl(
             let api_user_id = <String>::sse_decode(&mut deserializer);
             let api_count = <u32>::sse_decode(&mut deserializer);
             let api_event_type = <String>::sse_decode(&mut deserializer);
+            let api_setting = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::MatrixException>(
@@ -3659,6 +3662,7 @@ fn wire__crate__api__MatrixDevice_share_recent_history_impl(
                             api_user_id,
                             api_count,
                             api_event_type,
+                            api_setting,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)

@@ -331,6 +331,8 @@ pub enum Failure {
     Answer(&'static str),
     /// The proxy answers that this is forbidden.
     Refuse,
+    /// It passes once something else fails, or nothing.
+    Hold,
     /// It passes, and a challenge is answered for this user: as a homeserver that asks for no authentication.
     Authorize(&'static str),
 }
@@ -396,6 +398,15 @@ async fn pass(
         failed.lock().unwrap().push(request);
         match failure {
             Failure::Break => return None,
+            Failure::Hold => {
+                let is_held = || {
+                    let failing = failing.lock().unwrap();
+                    failing.as_ref().is_some_and(|(now, _)| *now == part)
+                };
+                while is_held() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
             Failure::Authorize(user) => {
                 let length = head.lines().find_map(|line| {
                     let line = line.to_ascii_lowercase();

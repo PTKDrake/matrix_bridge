@@ -200,6 +200,7 @@ abstract class RustLibApi extends BaseApi {
     required MatrixDevice that,
     required String roomId,
     required String userId,
+    String? setting,
   });
 
   Future<void> crateApiMatrixDeviceJoin({
@@ -412,6 +413,7 @@ abstract class RustLibApi extends BaseApi {
     required String userId,
     required int count,
     required String eventType,
+    String? setting,
   });
 
   Stream<MatrixToDevice> crateApiMatrixDeviceSignedToDevice({
@@ -1484,6 +1486,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required MatrixDevice that,
     required String roomId,
     required String userId,
+    String? setting,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1495,6 +1498,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_String(roomId, serializer);
           sse_encode_String(userId, serializer);
+          sse_encode_opt_String(setting, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1507,7 +1511,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_matrix_exception,
         ),
         constMeta: kCrateApiMatrixDeviceInviteWithHistoryConstMeta,
-        argValues: [that, roomId, userId],
+        argValues: [that, roomId, userId, setting],
         apiImpl: this,
       ),
     );
@@ -1516,7 +1520,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiMatrixDeviceInviteWithHistoryConstMeta =>
       const TaskConstMeta(
         debugName: "MatrixDevice_invite_with_history",
-        argNames: ["that", "roomId", "userId"],
+        argNames: ["that", "roomId", "userId", "setting"],
       );
 
   @override
@@ -2882,6 +2886,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String userId,
     required int count,
     required String eventType,
+    String? setting,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2895,6 +2900,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(userId, serializer);
           sse_encode_u_32(count, serializer);
           sse_encode_String(eventType, serializer);
+          sse_encode_opt_String(setting, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2907,7 +2913,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_matrix_exception,
         ),
         constMeta: kCrateApiMatrixDeviceShareRecentHistoryConstMeta,
-        argValues: [that, roomId, userId, count, eventType],
+        argValues: [that, roomId, userId, count, eventType, setting],
         apiImpl: this,
       ),
     );
@@ -2916,7 +2922,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiMatrixDeviceShareRecentHistoryConstMeta =>
       const TaskConstMeta(
         debugName: "MatrixDevice_share_recent_history",
-        argNames: ["that", "roomId", "userId", "count", "eventType"],
+        argNames: ["that", "roomId", "userId", "count", "eventType", "setting"],
       );
 
   @override
@@ -7066,13 +7072,19 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
 
   /// Invites someone and shares everything this device can read of the room with them. When only the history fails they
   /// are invited all the same, and the answer is `undelivered`.
+  ///
+  /// `setting` is the type of a state event by which the people of a room allow this, if the app has one: a room that has
+  /// it, with an empty state key, shares nothing unless its `allowed` is true, by what the homeserver says right before
+  /// each message with keys goes.
   Future<MatrixHistoryDelivery> inviteWithHistory({
     required String roomId,
     required String userId,
+    String? setting,
   }) => RustLib.instance.api.crateApiMatrixDeviceInviteWithHistory(
     that: this,
     roomId: roomId,
     userId: userId,
+    setting: setting,
   );
 
   /// Joins a room the user was invited to, with the history shared with the invitation.
@@ -7384,18 +7396,20 @@ class MatrixDeviceImpl extends RustOpaque implements MatrixDevice {
 
   /// Shares the latest `count` messages of a room with someone `invite` brought in, and nothing older. Their signed
   /// devices get `event_type` through `signed_to_device`, with the `room_id` and the `keys` for `import_room_keys`.
-  /// After an error it can be called again.
+  /// After an error it can be called again. `setting` is as for `invite_with_history`.
   Future<MatrixHistoryDelivery> shareRecentHistory({
     required String roomId,
     required String userId,
     required int count,
     required String eventType,
+    String? setting,
   }) => RustLib.instance.api.crateApiMatrixDeviceShareRecentHistory(
     that: this,
     roomId: roomId,
     userId: userId,
     count: count,
     eventType: eventType,
+    setting: setting,
   );
 
   /// Encrypted to-device messages from devices their owners signed, until Dart stops listening. Those of the app's own

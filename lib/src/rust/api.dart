@@ -129,9 +129,14 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Invites someone and shares everything this device can read of the room with them. When only the history fails they
   /// are invited all the same, and the answer is `undelivered`.
+  ///
+  /// `setting` is the type of a state event by which the people of a room allow this, if the app has one: a room that has
+  /// it, with an empty state key, shares nothing unless its `allowed` is true, by what the homeserver says right before
+  /// each message with keys goes.
   Future<MatrixHistoryDelivery> inviteWithHistory({
     required String roomId,
     required String userId,
+    String? setting,
   });
 
   /// Joins a room the user was invited to, with the history shared with the invitation.
@@ -322,12 +327,13 @@ abstract class MatrixDevice implements RustOpaqueInterface {
 
   /// Shares the latest `count` messages of a room with someone `invite` brought in, and nothing older. Their signed
   /// devices get `event_type` through `signed_to_device`, with the `room_id` and the `keys` for `import_room_keys`.
-  /// After an error it can be called again.
+  /// After an error it can be called again. `setting` is as for `invite_with_history`.
   Future<MatrixHistoryDelivery> shareRecentHistory({
     required String roomId,
     required String userId,
     required int count,
     required String eventType,
+    String? setting,
   });
 
   /// Encrypted to-device messages from devices their owners signed, until Dart stops listening. Those of the app's own
@@ -677,7 +683,8 @@ enum MatrixHistoryDelivery {
   /// This device has no key it could share.
   empty,
 
-  /// No device of the person gets the keys, or the room does not show its history to new members.
+  /// No device of the person has all the keys, or the room does not show or share its history. What went before that
+  /// was known, or to a device that did not get the rest, stays with them.
   undelivered,
 }
 

@@ -107,7 +107,7 @@ async fn the_latest_messages_are_read_and_nothing_before() {
     let mut messages = binh.signed_to_device();
     an.invite(&group, &id(&binh)).await.unwrap();
     let shared = an
-        .share_recent_history(&group, &id(&binh), 2, HISTORY)
+        .share_recent_history(&group, &id(&binh), 2, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     accept(&binh, &group).await;
@@ -147,7 +147,7 @@ async fn what_was_taken_back_or_cannot_be_read_counts() {
     .await;
     binh.invite(&group, &id(&chi)).await.unwrap();
     let shared = binh
-        .share_recent_history(&group, &id(&chi), 2, HISTORY)
+        .share_recent_history(&group, &id(&chi), 2, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     accept(&chi, &group).await;
@@ -163,7 +163,7 @@ async fn what_was_taken_back_or_cannot_be_read_counts() {
         .await
         .unwrap();
     let shared = binh
-        .share_recent_history(&group, &id(&chi), 1, HISTORY)
+        .share_recent_history(&group, &id(&chi), 1, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Empty);
 }
@@ -182,7 +182,7 @@ async fn a_long_history_with_many_keys_arrives_whole() {
     let mut messages = binh.signed_to_device();
     an.invite(&group, &id(&binh)).await.unwrap();
     let shared = an
-        .share_recent_history(&group, &id(&binh), 110, HISTORY)
+        .share_recent_history(&group, &id(&binh), 110, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     accept(&binh, &group).await;
@@ -198,7 +198,7 @@ async fn a_long_history_with_many_keys_arrives_whole() {
 
     // The same from the whole history, to someone else.
     let chi = person(&server, "chi").await;
-    let shared = an.invite_with_history(&group, &id(&chi)).await;
+    let shared = an.invite_with_history(&group, &id(&chi), None).await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     // Sent at once, it goes to Chi too.
     let next = an.send_text(&group, "tiếp").await.unwrap();
@@ -208,7 +208,7 @@ async fn a_long_history_with_many_keys_arrives_whole() {
         reads(&chi, &group, &sent[number], &number.to_string()).await;
     }
     // Nothing goes to someone who is in the group.
-    let shared = an.invite_with_history(&group, &id(&chi)).await;
+    let shared = an.invite_with_history(&group, &id(&chi), None).await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
 }
 
@@ -241,14 +241,14 @@ async fn a_new_device_shares_what_only_the_backup_has() {
         let other = person(&server, name).await;
         let mut messages = other.signed_to_device();
         if is_whole {
-            let shared = new.invite_with_history(&group, &id(&other)).await;
+            let shared = new.invite_with_history(&group, &id(&other), None).await;
             assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
             accept(&other, &group).await;
             reads(&other, &group, &older, "cũ").await;
         } else {
             new.invite(&group, &id(&other)).await.unwrap();
             let shared = new
-                .share_recent_history(&group, &id(&other), 30, HISTORY)
+                .share_recent_history(&group, &id(&other), 30, HISTORY, None)
                 .await;
             assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
             accept(&other, &group).await;
@@ -274,7 +274,7 @@ async fn a_device_its_owner_did_not_sign_gets_nothing() {
         (binh.signed_to_device(), unsigned.signed_to_device());
     an.invite(&group, &id(&binh)).await.unwrap();
     let shared = an
-        .share_recent_history(&group, &id(&binh), 5, HISTORY)
+        .share_recent_history(&group, &id(&binh), 5, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     accept(&binh, &group).await;
@@ -285,11 +285,11 @@ async fn a_device_its_owner_did_not_sign_gets_nothing() {
     assert_eq!(read(&unsigned, &group, &message).await, None);
 
     // Who signed no device is told of, and invited all the same.
-    let shared = an.invite_with_history(&group, &id(&stranger)).await;
+    let shared = an.invite_with_history(&group, &id(&stranger), None).await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
     assert!(is_in(&an, &group, &id(&stranger)).await);
     let shared = an
-        .share_recent_history(&group, &id(&stranger), 5, HISTORY)
+        .share_recent_history(&group, &id(&stranger), 5, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
     accept(&stranger, &group).await;
@@ -302,11 +302,11 @@ async fn a_group_without_a_key_has_nothing_to_share() {
     let server = Homeserver::start().await;
     let (an, binh) = (person(&server, "an").await, person(&server, "binh").await);
     let group = group(&an, &[], json!({})).await;
-    let shared = an.invite_with_history(&group, &id(&binh)).await;
+    let shared = an.invite_with_history(&group, &id(&binh), None).await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Empty);
     assert!(is_in(&an, &group, &id(&binh)).await);
     let shared = an
-        .share_recent_history(&group, &id(&binh), 5, HISTORY)
+        .share_recent_history(&group, &id(&binh), 5, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Empty);
 }
@@ -332,10 +332,10 @@ async fn a_group_that_hides_its_history_shares_none() {
     .await;
 
     let mut messages = binh.signed_to_device();
-    let shared = an.invite_with_history(&group, &id(&binh)).await;
+    let shared = an.invite_with_history(&group, &id(&binh), None).await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
     let shared = an
-        .share_recent_history(&group, &id(&binh), 5, HISTORY)
+        .share_recent_history(&group, &id(&binh), 5, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
     accept(&binh, &group).await;
@@ -359,14 +359,14 @@ async fn who_is_invited_stays_so_when_the_history_fails() {
 
     // Without an invitation there is an error, and nobody in the group.
     proxy.fail("/invite", Failure::Status("400 Bad Request"));
-    an.invite_with_history(&group, &id(&binh))
+    an.invite_with_history(&group, &id(&binh), None)
         .await
         .unwrap_err();
     assert!(!is_in(&an, &group, &id(&binh)).await);
 
     // The file with the keys does not reach the homeserver.
     proxy.fail("/_matrix/media", Failure::Status("413 Payload Too Large"));
-    let shared = an.invite_with_history(&group, &id(&binh)).await;
+    let shared = an.invite_with_history(&group, &id(&binh), None).await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
     assert!(is_in(&an, &group, &id(&binh)).await);
     accept(&binh, &group).await;
@@ -374,13 +374,17 @@ async fn who_is_invited_stays_so_when_the_history_fails() {
     let mut messages = chi.signed_to_device();
     an.invite(&group, &id(&chi)).await.unwrap();
     proxy.fail("/sendToDevice", Failure::Status("400 Bad Request"));
-    let shared = an.share_recent_history(&group, &id(&chi), 5, HISTORY).await;
+    let shared = an
+        .share_recent_history(&group, &id(&chi), 5, HISTORY, None)
+        .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
     accept(&chi, &group).await;
     assert_eq!(read(&chi, &group, &message).await, None);
     // Sharing again is all it takes.
     proxy.heal();
-    let shared = an.share_recent_history(&group, &id(&chi), 5, HISTORY).await;
+    let shared = an
+        .share_recent_history(&group, &id(&chi), 5, HISTORY, None)
+        .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     take(&chi, &mut messages).await;
     reads(&chi, &group, &message, "trước").await;
@@ -399,7 +403,7 @@ async fn no_key_leaves_a_device_that_may_not_invite() {
     let message = an.send_text(&group, "riêng").await.unwrap();
     reads(&binh, &group, &message, "riêng").await;
     proxy.fail("/_matrix/media", Failure::Status("400 Bad Request"));
-    binh.invite_with_history(&group, &id(&chi))
+    binh.invite_with_history(&group, &id(&chi), None)
         .await
         .unwrap_err();
     assert!(proxy.failed.lock().unwrap().is_empty());
@@ -421,19 +425,19 @@ async fn no_history_goes_to_someone_who_replaced_their_identity() {
     let session = reset.auth_session().unwrap().expect("a challenge");
     let auth = json!({ "type": JWT_LOGIN, "session": session, "token": token("binh") });
     new.finish_reset(reset, auth).await.unwrap();
-    let shared = an.invite_with_history(&group, &id(&binh)).await;
+    let shared = an.invite_with_history(&group, &id(&binh), None).await;
     assert!(matches!(shared, Err(BridgeError::IdentityChanged)));
     assert!(!is_in(&an, &group, &id(&binh)).await);
     an.invite(&group, &id(&binh)).await.unwrap();
     let shared = an
-        .share_recent_history(&group, &id(&binh), 5, HISTORY)
+        .share_recent_history(&group, &id(&binh), 5, HISTORY, None)
         .await;
     assert!(matches!(shared, Err(BridgeError::IdentityChanged)));
 
     an.approve_identity(&id(&binh)).await.unwrap();
     let mut messages = new.signed_to_device();
     let shared = an
-        .share_recent_history(&group, &id(&binh), 5, HISTORY)
+        .share_recent_history(&group, &id(&binh), 5, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     accept(&new, &group).await;
@@ -449,7 +453,7 @@ async fn keys_that_came_while_nobody_listened_wait_in_the_store() {
     let message = an.send_text(&group, "trước").await.unwrap();
     an.invite(&group, &id(&binh)).await.unwrap();
     let shared = an
-        .share_recent_history(&group, &id(&binh), 5, HISTORY)
+        .share_recent_history(&group, &id(&binh), 5, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     // This arrives after the keys.
@@ -495,7 +499,7 @@ async fn whoever_is_out_gets_no_key() {
     an.send_text(&group, "không có Bình").await.unwrap();
     let mut messages = binh.signed_to_device();
     let binh_id = id(&binh);
-    let share = || an.share_recent_history(&group, &binh_id, 1, HISTORY);
+    let share = || an.share_recent_history(&group, &binh_id, 1, HISTORY, None);
     assert_eq!(share().await.unwrap(), HistoryDelivery::Undelivered);
 
     // The homeserver is asked, not the store, which has not heard of the second removal.
@@ -520,7 +524,7 @@ async fn a_refused_invitation_gives_no_key_away() {
     let group = group(&an, &[], json!({})).await;
     let before = an.send_text(&group, "trước").await.unwrap();
     proxy.fail("/invite", Failure::Refuse);
-    an.invite_with_history(&group, &id(&binh))
+    an.invite_with_history(&group, &id(&binh), None)
         .await
         .unwrap_err();
     proxy.heal();
@@ -554,7 +558,7 @@ async fn a_history_hidden_since_the_last_sync_stays_hidden() {
         Failure::Status("400 Bad Request"),
     );
     let mut messages = binh.signed_to_device();
-    an.share_recent_history(&group, &id(&binh), 1, HISTORY)
+    an.share_recent_history(&group, &id(&binh), 1, HISTORY, None)
         .await
         .unwrap_err();
     proxy.heal();
@@ -563,10 +567,10 @@ async fn a_history_hidden_since_the_last_sync_stays_hidden() {
         .await
         .unwrap();
     let shared = an
-        .share_recent_history(&group, &id(&binh), 1, HISTORY)
+        .share_recent_history(&group, &id(&binh), 1, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
-    let shared = an.invite_with_history(&group, &id(&chi)).await;
+    let shared = an.invite_with_history(&group, &id(&chi), None).await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
     accept(&chi, &group).await;
     let nothing = tokio::time::timeout(Duration::from_secs(3), messages.recv()).await;
@@ -595,7 +599,7 @@ async fn an_older_session_is_no_proof_that_keys_went() {
     for (other, path) in others.iter().zip(["/_matrix/media", "/sendToDevice"]) {
         proxy.failed.lock().unwrap().clear();
         proxy.fail(path, Failure::Refuse);
-        let shared = an.invite_with_history(&group, &id(other)).await;
+        let shared = an.invite_with_history(&group, &id(other), None).await;
         assert!(!proxy.failed.lock().unwrap().is_empty());
         assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered, "{path}");
         proxy.heal();
@@ -614,7 +618,7 @@ async fn whoever_joins_before_the_keys_come_reads_them_too() {
     // It is tried again until it goes.
     proxy.fail("/_matrix/media", Failure::Status("502 Bad Gateway"));
     let binh_id = id(&binh);
-    let inviting = an.invite_with_history(&group, &binh_id);
+    let inviting = an.invite_with_history(&group, &binh_id, None);
     let joining = async {
         accept(&binh, &group).await;
         eventually("the keys are on their way", || async {
@@ -639,7 +643,7 @@ async fn each_listener_gets_what_is_kept_once_and_nothing_old() {
     let mut first = binh.signed_to_device();
     let share = || async {
         let shared = an
-            .share_recent_history(&group, &id(&binh), 1, HISTORY)
+            .share_recent_history(&group, &id(&binh), 1, HISTORY, None)
             .await;
         assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     };
@@ -690,7 +694,7 @@ async fn who_replaces_their_identity_while_the_keys_are_uploaded_gets_none() {
 
     proxy.fail("/_matrix/media", Failure::Status("502 Bad Gateway"));
     let binh_id = id(&binh);
-    let inviting = an.invite_with_history(&group, &binh_id);
+    let inviting = an.invite_with_history(&group, &binh_id, None);
     let replacing = async {
         eventually("the keys are on their way", || async {
             !proxy.failed.lock().unwrap().is_empty()
@@ -719,7 +723,7 @@ async fn a_backup_that_does_not_answer_keeps_no_key_back() {
     let group = group(&an, &[], json!({})).await;
     let message = an.send_text(&group, "trước").await.unwrap();
     proxy.fail("GET /_matrix/client/v3/room_keys/keys", Failure::Refuse);
-    let shared = an.invite_with_history(&group, &id(&binh)).await;
+    let shared = an.invite_with_history(&group, &id(&binh), None).await;
     assert!(!proxy.failed.lock().unwrap().is_empty());
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     accept(&binh, &group).await;
@@ -739,7 +743,7 @@ async fn a_sender_nobody_could_tell_of_is_asked_for_again() {
     proxy.fail("/keys/query", Failure::Refuse);
     an.invite(&group, &id(&binh)).await.unwrap();
     let shared = an
-        .share_recent_history(&group, &id(&binh), 1, HISTORY)
+        .share_recent_history(&group, &id(&binh), 1, HISTORY, None)
         .await;
     assert_eq!(shared.unwrap(), HistoryDelivery::Delivered);
     eventually("the sender is asked for", || async {
@@ -752,4 +756,187 @@ async fn a_sender_nobody_could_tell_of_is_asked_for_again() {
     // The same listener, without starting the app again.
     let message = tokio::time::timeout(Duration::from_secs(90), messages.recv()).await;
     assert_eq!(message.unwrap().unwrap().event_type, HISTORY);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_stopped_sharing_shares_nothing() {
+    const SETTING: &str = "org.example.history_sharing";
+    let server = Homeserver::start().await;
+    let an = person(&server, "an").await;
+    let binh = person(&server, "binh").await;
+    let chi = person(&server, "chi").await;
+    let dung = person(&server, "dung").await;
+    let levels = json!({ "events": { SETTING: 0 } });
+    let group = group(&an, &[&binh], levels).await;
+    let message = an.send_text(&group, "trước").await.unwrap();
+    an.invite(&group, &id(&dung)).await.unwrap();
+    let mut messages = dung.signed_to_device();
+    // Neither a room without the setting nor one that allows it holds anything back.
+    let share = || {
+        an.share_recent_history(
+            &group,
+            dung.sdk().user_id().unwrap(),
+            1,
+            HISTORY,
+            Some(SETTING),
+        )
+    };
+    assert_eq!(share().await.unwrap(), HistoryDelivery::Delivered);
+    let set = |content: Value| {
+        let (binh, group) = (&binh, &group);
+        async move {
+            binh.set_room_state(group, SETTING, "", &content)
+                .await
+                .unwrap()
+        }
+    };
+    set(json!({ "allowed": true })).await;
+    assert_eq!(share().await.unwrap(), HistoryDelivery::Delivered);
+    next(&mut messages).await;
+    next(&mut messages).await;
+
+    // Someone else turned it off, which no sync told this device of.
+    an.stop_sync().await;
+    for off in [json!({ "allowed": false }), json!({ "allowed": "true" })] {
+        set(off).await;
+        assert_eq!(share().await.unwrap(), HistoryDelivery::Undelivered);
+    }
+    let shared = an
+        .invite_with_history(&group, &id(&chi), Some(SETTING))
+        .await;
+    assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
+    accept(&chi, &group).await;
+    let nothing = tokio::time::timeout(Duration::from_secs(3), messages.recv()).await;
+    assert!(nothing.is_err());
+    assert_eq!(read(&chi, &group, &message).await, None);
+}
+
+/// Waits until the proxy holds a request with this in its path.
+async fn held(proxy: &Proxy, part: &str) {
+    eventually(part, || async {
+        let failed = proxy.failed.lock().unwrap();
+        failed.iter().any(|request| request.contains(part))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_stops_sharing_while_the_keys_are_uploaded_shares_nothing() {
+    const SETTING: &str = "org.example.history_sharing";
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    let chi = server.device_beside(&proxy, "chi", "CHI1").await;
+    binh.create_identity().await.unwrap();
+    chi.create_identity().await.unwrap();
+    let group = group(&an, &[&binh], json!({ "events": { SETTING: 0 } })).await;
+    let message = an.send_text(&group, "trước").await.unwrap();
+    proxy.fail("/_matrix/media", Failure::Hold);
+    let chi_id = id(&chi);
+    let inviting = an.invite_with_history(&group, &chi_id, Some(SETTING));
+    let stopping = async {
+        held(&proxy, "/_matrix/media").await;
+        let off = json!({ "allowed": false });
+        binh.set_room_state(&group, SETTING, "", &off)
+            .await
+            .unwrap();
+        // The upload goes through, and the setting is asked for only then.
+        proxy.fail(SETTING, Failure::Hold);
+        held(&proxy, SETTING).await;
+        proxy.heal();
+    };
+    let (shared, ()) = tokio::join!(inviting, stopping);
+    assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
+    accept(&chi, &group).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(read(&chi, &group, &message).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_stops_sharing_while_the_devices_are_looked_up_shares_nothing() {
+    const SETTING: &str = "org.example.history_sharing";
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    let chi = server.device_beside(&proxy, "chi", "CHI1").await;
+    binh.create_identity().await.unwrap();
+    chi.create_identity().await.unwrap();
+    let group = group(&an, &[&binh], json!({ "events": { SETTING: 0 } })).await;
+    an.send_text(&group, "trước").await.unwrap();
+    let chi_id = id(&chi);
+    an.invite(&group, &chi_id).await.unwrap();
+    let on = json!({ "allowed": true });
+    binh.set_room_state(&group, SETTING, "", &on).await.unwrap();
+
+    let mut messages = chi.signed_to_device();
+    // The identity is looked up at the start too: the one after the messages were read is meant.
+    proxy.fail("/messages", Failure::Hold);
+    let sharing = an.share_recent_history(&group, &chi_id, 1, HISTORY, Some(SETTING));
+    let stopping = async {
+        held(&proxy, "/messages").await;
+        proxy.failed.lock().unwrap().clear();
+        proxy.fail("/keys/query", Failure::Hold);
+        held(&proxy, "/keys/query").await;
+        let off = json!({ "allowed": false });
+        binh.set_room_state(&group, SETTING, "", &off)
+            .await
+            .unwrap();
+        proxy.heal();
+    };
+    let (shared, ()) = tokio::join!(sharing, stopping);
+    assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
+    let nothing = tokio::time::timeout(Duration::from_secs(3), messages.recv()).await;
+    assert!(nothing.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changes_between_two_messages_stops_the_next() {
+    const SETTING: &str = "org.example.history_sharing";
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    let chi = server.device_beside(&proxy, "chi", "CHI1").await;
+    binh.create_identity().await.unwrap();
+    chi.create_identity().await.unwrap();
+    let chi_id = id(&chi);
+    let mut messages = chi.signed_to_device();
+    for leaves in [false, true] {
+        let group = group(&an, &[&binh], json!({ "events": { SETTING: 0 } })).await;
+        let room = an.sdk().get_room(&group).unwrap();
+        // One more than fits in a message.
+        for number in 0..41 {
+            an.send_text(&group, &number.to_string()).await.unwrap();
+            room.discard_room_key().await.unwrap();
+        }
+        an.invite(&group, &chi_id).await.unwrap();
+        proxy.failed.lock().unwrap().clear();
+        proxy.fail("/sendToDevice/", Failure::Hold);
+        let sharing = an.share_recent_history(&group, &chi_id, 41, HISTORY, Some(SETTING));
+        let stopping = async {
+            held(&proxy, "/sendToDevice/").await;
+            if leaves {
+                eventually("the invitation arrives", || async {
+                    chi.invitations().contains(&group)
+                })
+                .await;
+                chi.leave(&group).await.unwrap();
+            } else {
+                let off = json!({ "allowed": false });
+                binh.set_room_state(&group, SETTING, "", &off)
+                    .await
+                    .unwrap();
+            }
+            proxy.heal();
+        };
+        let (shared, ()) = tokio::join!(sharing, stopping);
+        assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
+        // What was on its way cannot be taken back.
+        let first = next(&mut messages).await;
+        assert_eq!(first.content["keys"].as_array().unwrap().len(), 40);
+        let nothing = tokio::time::timeout(Duration::from_secs(3), messages.recv()).await;
+        assert!(nothing.is_err());
+    }
 }
