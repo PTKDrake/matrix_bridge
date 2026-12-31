@@ -121,6 +121,32 @@ async fn the_latest_messages_are_read_and_nothing_before() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_copies_of_a_key_in_one_import_open_what_the_better_opens() {
+    let server = Homeserver::start().await;
+    let (an, binh) = (person(&server, "an").await, person(&server, "binh").await);
+    let group = group(&an, &[], json!({})).await;
+    let first = an.send_text(&group, "một").await.unwrap();
+    let second = an.send_text(&group, "hai").await.unwrap();
+    let mut messages = binh.signed_to_device();
+    an.invite(&group, &id(&binh)).await.unwrap();
+    accept(&binh, &group).await;
+
+    let mut keys = Vec::new();
+    for count in [2, 1] {
+        an.share_recent_history(&group, &id(&binh), count, HISTORY, None)
+            .await
+            .unwrap();
+        let message = next(&mut messages).await;
+        keys.extend(message.content["keys"].as_array().unwrap().clone());
+    }
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0]["session_id"], keys[1]["session_id"]);
+    binh.import_room_keys(&group, keys).await.unwrap();
+    reads(&binh, &group, &second, "hai").await;
+    reads(&binh, &group, &first, "một").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_was_taken_back_or_cannot_be_read_counts() {
     let server = Homeserver::start().await;
     let (an, binh, chi) = (

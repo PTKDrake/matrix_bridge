@@ -68,52 +68,56 @@ impl KeyStore {
         }
     }
 
-    /// To be called, and its result written, while `writing` is held.
+    /// What to write for `sessions`, each key once: one call can bring several copies of a key, and the last would stay. To
+    /// be called, and its result written, while `writing` is held.
     async fn keep_better(
         &self,
         sessions: Vec<InboundGroupSession>,
     ) -> std::result::Result<Vec<InboundGroupSession>, CryptoStoreError> {
-        let mut kept = Vec::with_capacity(sessions.len());
+        let mut kept = HashMap::<_, InboundGroupSession>::with_capacity(sessions.len());
         for session in sessions {
-            let stored = self
-                .store
-                .get_inbound_group_session(session.room_id(), session.session_id())
-                .await?;
-            kept.push(match stored {
-                Some(stored) => better(session, stored).await?,
+            let key = (
+                session.room_id().to_owned(),
+                session.session_id().to_owned(),
+            );
+            let known = match kept.remove(&key) {
+                Some(known) => Some(known),
+                None => self.store.get_inbound_group_session(&key.0, &key.1).await?,
+            };
+            let session = match known {
+                Some(known) => better(session, known).await?,
                 None => session,
-            });
+            };
+            kept.insert(key, session);
         }
-        Ok(kept)
+        Ok(kept.into_values().collect())
     }
 }
 
-/// What the SDK makes of two copies of one key when it sees both: the one that opens more, with the sender it knows more
-/// about. Without a race `new` is that already.
+/// One key of two copies, by the table of `Store::merge_received_group_session` in matrix-sdk-crypto 0.21.0: the ratchet that
+/// opens more, and all else, as who made the key and whether it may be shared, from the copy that was known first unless
+/// more is known about the sender of the new one. To be compared with that table at each update of the SDK, and with what
+/// else writes a key it has: in 0.21.0 only to tell more about its sender.
 async fn better(
     new: InboundGroupSession,
-    stored: InboundGroupSession,
+    known: InboundGroupSession,
 ) -> std::result::Result<InboundGroupSession, CryptoStoreError> {
-    let is_new_better = match new.compare_ratchet(&stored).await {
-        SessionOrdering::Equal => return Ok(new),
-        // Two keys that pass for one: the first stays, as with the SDK.
-        SessionOrdering::Unconnected => return Ok(stored),
-        SessionOrdering::Better => true,
-        SessionOrdering::Worse => false,
+    let is_more_trusted = trust(&new.sender_data) > trust(&known.sender_data);
+    let is_as_trusted = trust(&new.sender_data) == trust(&known.sender_data);
+    let (ratchet, rest) = match new.compare_ratchet(&known).await {
+        SessionOrdering::Better if is_more_trusted || is_as_trusted => return Ok(new),
+        SessionOrdering::Better => (new, known),
+        SessionOrdering::Equal if is_more_trusted => return Ok(new),
+        SessionOrdering::Worse if is_more_trusted => (known, new),
+        // Unconnected are two keys that pass for one.
+        SessionOrdering::Equal | SessionOrdering::Worse | SessionOrdering::Unconnected => {
+            return Ok(known);
+        }
     };
-    let is_new_trusted = trust(&new.sender_data) >= trust(&stored.sender_data);
-    if is_new_better == is_new_trusted {
-        return Ok(if is_new_better { new } else { stored });
-    }
-    let (opens_more, known_better) = if is_new_better {
-        (new, stored)
-    } else {
-        (stored, new)
-    };
-    let opens_more = opens_more.pickle().await;
-    let mut both = known_better.pickle().await;
-    both.pickle = opens_more.pickle;
-    both.backed_up = opens_more.backed_up;
+    let ratchet = ratchet.pickle().await;
+    let mut both = rest.pickle().await;
+    both.pickle = ratchet.pickle;
+    both.backed_up = ratchet.backed_up;
     InboundGroupSession::from_pickle(both).map_err(CryptoStoreError::backend)
 }
 
@@ -128,7 +132,7 @@ fn trust(sender: &SenderData) -> u8 {
     }
 }
 
-/// `CryptoStore` for `KeyStore`: the two methods that write room keys, and the others as they are.
+/// `CryptoStore` for `KeyStore`: the methods that write room keys, and the others as they are.
 macro_rules! key_store {
     ($(fn $name:ident($($argument:ident: $type:ty),*) -> $answer:ty;)*) => {
         #[async_trait]
@@ -156,6 +160,23 @@ macro_rules! key_store {
                 let _writing = self.writing.lock().await;
                 let sessions = self.keep_better(sessions).await?;
                 Ok(self.store.save_inbound_group_sessions(sessions, backed_up_to_version).await?)
+            }
+
+            async fn mark_inbound_group_sessions_as_backed_up(
+                &self,
+                backup_version: &str,
+                room_and_session_ids: &[(&RoomId, &str)],
+            ) -> std::result::Result<(), CryptoStoreError> {
+                let _writing = self.writing.lock().await;
+                let marked = self
+                    .store
+                    .mark_inbound_group_sessions_as_backed_up(backup_version, room_and_session_ids);
+                Ok(marked.await?)
+            }
+
+            async fn reset_backup_state(&self) -> std::result::Result<(), CryptoStoreError> {
+                let _writing = self.writing.lock().await;
+                Ok(self.store.reset_backup_state().await?)
             }
 
             $(async fn $name(
@@ -186,11 +207,6 @@ key_store! {
         limit: usize
     ) -> Vec<InboundGroupSession>;
     fn inbound_group_sessions_for_backup(backup_version: &str, limit: usize) -> Vec<InboundGroupSession>;
-    fn mark_inbound_group_sessions_as_backed_up(
-        backup_version: &str,
-        room_and_session_ids: &[(&RoomId, &str)]
-    ) -> ();
-    fn reset_backup_state() -> ();
     fn load_backup_keys() -> BackupKeys;
     fn load_dehydrated_device_pickle_key() -> Option<DehydratedDeviceKey>;
     fn delete_dehydrated_device_pickle_key() -> ();
@@ -235,7 +251,7 @@ key_store! {
 mod tests {
     use matrix_sdk::ruma::{room_id, user_id};
     use matrix_sdk_base::crypto::{
-        olm::{ExportedRoomKey, KnownSenderData},
+        olm::{ExportedRoomKey, KnownSenderData, PickledInboundGroupSession},
         types::{EventEncryptionAlgorithm, SigningKeys},
         vodozemac::{
             Curve25519SecretKey, Ed25519Keypair,
@@ -374,5 +390,89 @@ mod tests {
 
         let kept = stored(&store, &whole).await;
         assert_eq!(kept.sender_data.to_type(), SenderDataType::SenderVerified);
+    }
+
+    async fn changed(
+        session: &InboundGroupSession,
+        change: impl FnOnce(&mut PickledInboundGroupSession),
+    ) -> InboundGroupSession {
+        let mut pickle = session.pickle().await;
+        change(&mut pickle);
+        InboundGroupSession::from_pickle(pickle).expect("a room key")
+    }
+
+    async fn write(store: &KeyStore, sessions: Vec<InboundGroupSession>, by_sync: bool) {
+        let written = if by_sync {
+            let changes = Changes {
+                inbound_group_sessions: sessions,
+                ..Changes::default()
+            };
+            store.save_changes(changes).await
+        } else {
+            store.save_inbound_group_sessions(sessions, None).await
+        };
+        written.expect("the keys are written");
+    }
+
+    #[tokio::test]
+    async fn of_copies_that_come_at_once_the_one_that_opens_more_stays() {
+        for by_sync in [true, false] {
+            for whole_is_first in [true, false] {
+                let (_directory, store) = store().await;
+                let (whole, later) = key(60);
+                let mut copies = vec![whole.clone(), later];
+                if !whole_is_first {
+                    copies.reverse();
+                }
+                write(&store, copies, by_sync).await;
+                assert_eq!(stored(&store, &whole).await.first_known_index(), 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_tells_nothing_new_does_not_let_a_key_be_shared() {
+        for index in [0, 60] {
+            let (_directory, store) = store().await;
+            let (whole, _) = key(0);
+            let unshared = changed(&whole, |key| key.shared_history = false).await;
+            let export = whole.export_at_index(index).await;
+            let copy = InboundGroupSession::from_export(&export).expect("a room key");
+            assert!(copy.shared_history());
+            write(&store, vec![unshared], false).await;
+            write(&store, vec![copy], true).await;
+
+            let kept = stored(&store, &whole).await;
+            assert_eq!(kept.first_known_index(), 0);
+            assert!(!kept.shared_history(), "as with a copy from {index}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_import_of_the_same_key_leaves_the_sender_known() {
+        let (_directory, store) = store().await;
+        let (whole, _) = key(0);
+        let known_now = changed(&whole, |key| key.sender_data = known()).await;
+        write(&store, vec![known_now], true).await;
+        write(&store, vec![whole.clone()], false).await;
+
+        let kept = stored(&store, &whole).await;
+        assert_eq!(kept.sender_data.to_type(), SenderDataType::SenderVerified);
+    }
+
+    #[tokio::test]
+    async fn an_import_and_a_sync_at_the_same_moment_lose_nothing() {
+        let (_directory, store) = store().await;
+        for _ in 0..50 {
+            let (whole, mut later) = key(60);
+            later.sender_data = known();
+            tokio::join!(
+                write(&store, vec![whole.clone()], false),
+                write(&store, vec![later], true),
+            );
+            let kept = stored(&store, &whole).await;
+            assert_eq!(kept.first_known_index(), 0);
+            assert_eq!(kept.sender_data.to_type(), SenderDataType::SenderVerified);
+        }
     }
 }
