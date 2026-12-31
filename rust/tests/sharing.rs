@@ -811,6 +811,15 @@ async fn a_room_that_stopped_sharing_shares_nothing() {
     assert_eq!(read(&chi, &group, &message).await, None);
 }
 
+/// Waits until the proxy holds a request with this in its path.
+async fn held(proxy: &Proxy, part: &str) {
+    eventually(part, || async {
+        let failed = proxy.failed.lock().unwrap();
+        failed.iter().any(|request| request.contains(part))
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_that_stops_sharing_while_the_keys_are_uploaded_shares_nothing() {
     const SETTING: &str = "org.example.history_sharing";
@@ -823,18 +832,18 @@ async fn a_room_that_stops_sharing_while_the_keys_are_uploaded_shares_nothing() 
     chi.create_identity().await.unwrap();
     let group = group(&an, &[&binh], json!({ "events": { SETTING: 0 } })).await;
     let message = an.send_text(&group, "trước").await.unwrap();
-    proxy.fail("/_matrix/media", Failure::Status("502 Bad Gateway"));
+    proxy.fail("/_matrix/media", Failure::Hold);
     let chi_id = id(&chi);
     let inviting = an.invite_with_history(&group, &chi_id, Some(SETTING));
     let stopping = async {
-        eventually("the keys are on their way", || async {
-            !proxy.failed.lock().unwrap().is_empty()
-        })
-        .await;
+        held(&proxy, "/_matrix/media").await;
         let off = json!({ "allowed": false });
         binh.set_room_state(&group, SETTING, "", &off)
             .await
             .unwrap();
+        // The upload goes through, and the setting is asked for only then.
+        proxy.fail(SETTING, Failure::Hold);
+        held(&proxy, SETTING).await;
         proxy.heal();
     };
     let (shared, ()) = tokio::join!(inviting, stopping);
@@ -842,4 +851,92 @@ async fn a_room_that_stops_sharing_while_the_keys_are_uploaded_shares_nothing() 
     accept(&chi, &group).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(read(&chi, &group, &message).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_stops_sharing_while_the_devices_are_looked_up_shares_nothing() {
+    const SETTING: &str = "org.example.history_sharing";
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    let chi = server.device_beside(&proxy, "chi", "CHI1").await;
+    binh.create_identity().await.unwrap();
+    chi.create_identity().await.unwrap();
+    let group = group(&an, &[&binh], json!({ "events": { SETTING: 0 } })).await;
+    an.send_text(&group, "trước").await.unwrap();
+    let chi_id = id(&chi);
+    an.invite(&group, &chi_id).await.unwrap();
+    let on = json!({ "allowed": true });
+    binh.set_room_state(&group, SETTING, "", &on).await.unwrap();
+
+    let mut messages = chi.signed_to_device();
+    // The identity is looked up at the start too: the one after the messages were read is meant.
+    proxy.fail("/messages", Failure::Hold);
+    let sharing = an.share_recent_history(&group, &chi_id, 1, HISTORY, Some(SETTING));
+    let stopping = async {
+        held(&proxy, "/messages").await;
+        proxy.failed.lock().unwrap().clear();
+        proxy.fail("/keys/query", Failure::Hold);
+        held(&proxy, "/keys/query").await;
+        let off = json!({ "allowed": false });
+        binh.set_room_state(&group, SETTING, "", &off)
+            .await
+            .unwrap();
+        proxy.heal();
+    };
+    let (shared, ()) = tokio::join!(sharing, stopping);
+    assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
+    let nothing = tokio::time::timeout(Duration::from_secs(3), messages.recv()).await;
+    assert!(nothing.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changes_between_two_messages_stops_the_next() {
+    const SETTING: &str = "org.example.history_sharing";
+    let mut server = Homeserver::start().await;
+    let proxy = Proxy::before(&mut server).await;
+    let an = person(&server, "an").await;
+    let binh = server.device_beside(&proxy, "binh", "BINH1").await;
+    let chi = server.device_beside(&proxy, "chi", "CHI1").await;
+    binh.create_identity().await.unwrap();
+    chi.create_identity().await.unwrap();
+    let chi_id = id(&chi);
+    let mut messages = chi.signed_to_device();
+    for leaves in [false, true] {
+        let group = group(&an, &[&binh], json!({ "events": { SETTING: 0 } })).await;
+        let room = an.sdk().get_room(&group).unwrap();
+        // One more than fits in a message.
+        for number in 0..41 {
+            an.send_text(&group, &number.to_string()).await.unwrap();
+            room.discard_room_key().await.unwrap();
+        }
+        an.invite(&group, &chi_id).await.unwrap();
+        proxy.failed.lock().unwrap().clear();
+        proxy.fail("/sendToDevice/", Failure::Hold);
+        let sharing = an.share_recent_history(&group, &chi_id, 41, HISTORY, Some(SETTING));
+        let stopping = async {
+            held(&proxy, "/sendToDevice/").await;
+            if leaves {
+                eventually("the invitation arrives", || async {
+                    chi.invitations().contains(&group)
+                })
+                .await;
+                chi.leave(&group).await.unwrap();
+            } else {
+                let off = json!({ "allowed": false });
+                binh.set_room_state(&group, SETTING, "", &off)
+                    .await
+                    .unwrap();
+            }
+            proxy.heal();
+        };
+        let (shared, ()) = tokio::join!(sharing, stopping);
+        assert_eq!(shared.unwrap(), HistoryDelivery::Undelivered);
+        // What was on its way cannot be taken back.
+        let first = next(&mut messages).await;
+        assert_eq!(first.content["keys"].as_array().unwrap().len(), 40);
+        let nothing = tokio::time::timeout(Duration::from_secs(3), messages.recv()).await;
+        assert!(nothing.is_err());
+    }
 }

@@ -54,7 +54,8 @@ pub enum HistoryDelivery {
     Delivered,
     /// This device has no key it could share.
     Empty,
-    /// No device of the person gets the keys, or the room does not show its history to new members.
+    /// No device of the person has all the keys, or the room does not show or share its history. What went before that
+    /// was known, or to a device that did not get the rest, stays with them.
     Undelivered,
 }
 
@@ -68,7 +69,7 @@ impl BridgeClient {
     /// the room or invited already: `share_recent_history` is for them.
     ///
     /// `setting` is the type of a state event by which the people of a room allow this, if the app has one: a room that has
-    /// it shares nothing unless its `allowed` is true at the moment the keys would go.
+    /// it, with an empty state key, shares nothing unless its `allowed` is true at the moment the keys would go.
     pub async fn invite_with_history(
         &self,
         room_id: &RoomId,
@@ -153,9 +154,9 @@ impl BridgeClient {
         Ok(bundle)
     }
 
-    /// Sends keys to the devices the person signed, when the homeserver says at that moment that the person is in the room
-    /// or invited, and that the room shows its history to them: the store can be behind. This device removes nobody
-    /// between that answer and the last message.
+    /// Sends keys to the devices the person signed. Right before each message the homeserver is asked whether the person is
+    /// in the room or invited, and whether the room shows and shares its history: the store can be behind, and all of it can
+    /// change while the message before is sent. This device removes nobody between that answer and the message.
     async fn deliver(
         &self,
         room: &Room,
@@ -165,18 +166,18 @@ impl BridgeClient {
         contents: &[Value],
     ) -> Result<HistoryDelivery> {
         let _members = self.changing_members.lock().await;
-        if !is_member(&self.client, room.room_id(), user_id).await?
-            || !shows_history(&self.client, room.room_id()).await?
-            || !allows_sharing(&self.client, room.room_id(), setting).await?
-        {
-            return Ok(HistoryDelivery::Undelivered);
-        }
         // Again, as finding and uploading the keys can take a while.
         self.refuse_changed_identity(room, user_id).await?;
         let mut devices = self.signed_devices(user_id).await?;
         for content in contents {
             if devices.is_empty() {
                 break;
+            }
+            if !is_member(&self.client, room.room_id(), user_id).await?
+                || !shows_history(&self.client, room.room_id()).await?
+                || !allows_sharing(&self.client, room.room_id(), setting).await?
+            {
+                return Ok(HistoryDelivery::Undelivered);
             }
             let content = Raw::new(content).map_err(sdk)?;
             let missed = self

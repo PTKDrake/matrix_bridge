@@ -131,7 +131,8 @@ abstract class MatrixDevice implements RustOpaqueInterface {
   /// are invited all the same, and the answer is `undelivered`.
   ///
   /// `setting` is the type of a state event by which the people of a room allow this, if the app has one: a room that has
-  /// it shares nothing unless its `allowed` is true, by what the homeserver says right before the keys go.
+  /// it, with an empty state key, shares nothing unless its `allowed` is true, by what the homeserver says right before
+  /// each message with keys goes.
   Future<MatrixHistoryDelivery> inviteWithHistory({
     required String roomId,
     required String userId,
@@ -682,7 +683,8 @@ enum MatrixHistoryDelivery {
   /// This device has no key it could share.
   empty,
 
-  /// No device of the person gets the keys, or the room does not show its history to new members.
+  /// No device of the person has all the keys, or the room does not show or share its history. What went before that
+  /// was known, or to a device that did not get the rest, stays with them.
   undelivered,
 }
 
