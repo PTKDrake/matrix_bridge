@@ -58,6 +58,8 @@ struct KeyStore {
     store: SqliteCryptoStore,
     /// Held from reading the keys there are until the new ones are written.
     writing: Mutex<()>,
+    /// The first index of each key as it was last read for the backup, by session ID.
+    in_backup: Mutex<HashMap<String, u32>>,
 }
 
 impl KeyStore {
@@ -65,6 +67,7 @@ impl KeyStore {
         Self {
             store,
             writing: Mutex::new(()),
+            in_backup: Mutex::default(),
         }
     }
 
@@ -107,8 +110,7 @@ async fn better(
     let (ratchet, rest) = match new.compare_ratchet(&known).await {
         SessionOrdering::Better if is_more_trusted || is_as_trusted => return Ok(new),
         SessionOrdering::Better => (new, known),
-        SessionOrdering::Equal if is_more_trusted => return Ok(new),
-        SessionOrdering::Worse if is_more_trusted => (known, new),
+        SessionOrdering::Equal | SessionOrdering::Worse if is_more_trusted => (known, new),
         // Unconnected are two keys that pass for one.
         SessionOrdering::Equal | SessionOrdering::Worse | SessionOrdering::Unconnected => {
             return Ok(known);
@@ -162,12 +164,41 @@ macro_rules! key_store {
                 Ok(self.store.save_inbound_group_sessions(sessions, backed_up_to_version).await?)
             }
 
+            async fn inbound_group_sessions_for_backup(
+                &self,
+                backup_version: &str,
+                limit: usize,
+            ) -> std::result::Result<Vec<InboundGroupSession>, CryptoStoreError> {
+                let read = self.store.inbound_group_sessions_for_backup(backup_version, limit);
+                let sessions = read.await?;
+                *self.in_backup.lock().await = sessions
+                    .iter()
+                    .map(|key| (key.session_id().to_owned(), key.first_known_index()))
+                    .collect();
+                Ok(sessions)
+            }
+
+            /// The SDK marks a key by its ID once an upload is through. One that was replaced meanwhile by a copy that opens
+            /// more is not in the backup yet, so it stays to be uploaded.
             async fn mark_inbound_group_sessions_as_backed_up(
                 &self,
                 backup_version: &str,
                 room_and_session_ids: &[(&RoomId, &str)],
             ) -> std::result::Result<(), CryptoStoreError> {
                 let _writing = self.writing.lock().await;
+                let in_backup = self.in_backup.lock().await;
+                let mut uploaded = Vec::with_capacity(room_and_session_ids.len());
+                for &(room_id, session_id) in room_and_session_ids {
+                    let stored = self.store.get_inbound_group_session(room_id, session_id).await?;
+                    let index = stored.map(|key| key.first_known_index());
+                    if index.is_some() && index.as_ref() == in_backup.get(session_id) {
+                        uploaded.push((room_id, session_id));
+                    }
+                }
+                if uploaded.is_empty() {
+                    return Ok(());
+                }
+                let room_and_session_ids = &uploaded;
                 let marked = self
                     .store
                     .mark_inbound_group_sessions_as_backed_up(backup_version, room_and_session_ids);
@@ -206,7 +237,6 @@ key_store! {
         after_session_id: Option<String>,
         limit: usize
     ) -> Vec<InboundGroupSession>;
-    fn inbound_group_sessions_for_backup(backup_version: &str, limit: usize) -> Vec<InboundGroupSession>;
     fn load_backup_keys() -> BackupKeys;
     fn load_dehydrated_device_pickle_key() -> Option<DehydratedDeviceKey>;
     fn delete_dehydrated_device_pickle_key() -> ();
@@ -474,5 +504,45 @@ mod tests {
             assert_eq!(kept.first_known_index(), 0);
             assert_eq!(kept.sender_data.to_type(), SenderDataType::SenderVerified);
         }
+    }
+
+    #[tokio::test]
+    async fn only_what_was_uploaded_counts_as_backed_up() {
+        let (_directory, store) = store().await;
+        let (whole, later) = key(60);
+        let (other, _) = key(0);
+        write(&store, vec![later, other.clone()], true).await;
+        let uploading = store.inbound_group_sessions_for_backup("1", 100).await;
+        assert_eq!(uploading.expect("the store answers").len(), 2);
+        write(&store, vec![whole.clone()], false).await;
+        let uploaded = [&whole, &other].map(|key| (key.room_id(), key.session_id()));
+        let mark = || store.mark_inbound_group_sessions_as_backed_up("1", &uploaded);
+        mark().await.expect("the store answers");
+
+        let left = store.inbound_group_sessions_for_backup("1", 100).await;
+        let left = left.expect("the store answers");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].session_id(), whole.session_id());
+        assert_eq!(left[0].first_known_index(), 0);
+        mark().await.expect("the store answers");
+        let left = store.inbound_group_sessions_for_backup("1", 100).await;
+        assert!(left.expect("the store answers").is_empty());
+    }
+
+    #[tokio::test]
+    async fn telling_more_of_the_sender_does_not_mark_a_key_as_backed_up() {
+        let (_directory, store) = store().await;
+        let (whole, _) = key(0);
+        write(&store, vec![whole.clone()], false).await;
+        // Read while it was in a backup that has been replaced since.
+        let read_before = changed(&whole, |key| {
+            key.backed_up = true;
+            key.sender_data = known();
+        });
+        write(&store, vec![read_before.await], false).await;
+
+        let kept = stored(&store, &whole).await;
+        assert_eq!(kept.sender_data.to_type(), SenderDataType::SenderVerified);
+        assert!(!kept.backed_up());
     }
 }
