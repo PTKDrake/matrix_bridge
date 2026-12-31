@@ -526,32 +526,40 @@ impl MatrixDevice {
 
     /// Invites someone and shares everything this device can read of the room with them. When only the history fails they
     /// are invited all the same, and the answer is `undelivered`.
+    ///
+    /// `setting` is the type of a state event by which the people of a room allow this, if the app has one: a room that has
+    /// it shares nothing unless its `allowed` is true, by what the homeserver says right before the keys go.
     pub async fn invite_with_history(
         &self,
         room_id: String,
         user_id: String,
+        setting: Option<String>,
     ) -> Answer<MatrixHistoryDelivery> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         let user_id = UserId::parse(user_id).map_err(invalid)?;
-        let delivery = self.client().invite_with_history(&room_id, &user_id);
-        Ok(delivery.await?.into())
+        let delivery = self
+            .client()
+            .invite_with_history(&room_id, &user_id, setting.as_deref())
+            .await?;
+        Ok(delivery.into())
     }
 
     /// Shares the latest `count` messages of a room with someone `invite` brought in, and nothing older. Their signed
     /// devices get `event_type` through `signed_to_device`, with the `room_id` and the `keys` for `import_room_keys`.
-    /// After an error it can be called again.
+    /// After an error it can be called again. `setting` is as for `invite_with_history`.
     pub async fn share_recent_history(
         &self,
         room_id: String,
         user_id: String,
         count: u32,
         event_type: String,
+        setting: Option<String>,
     ) -> Answer<MatrixHistoryDelivery> {
         let room_id = RoomId::parse(room_id).map_err(invalid)?;
         let user_id = UserId::parse(user_id).map_err(invalid)?;
         let delivery = self
             .client()
-            .share_recent_history(&room_id, &user_id, count, &event_type)
+            .share_recent_history(&room_id, &user_id, count, &event_type, setting.as_deref())
             .await?;
         Ok(delivery.into())
     }

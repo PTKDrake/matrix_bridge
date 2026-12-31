@@ -422,7 +422,7 @@ async fn the_web_reads_the_whole_history_the_app_shares_when_inviting() {
     let before = app.send_text(&room, "trước khi Bình vào").await.unwrap();
 
     let binh = UserId::parse("@binh:bridge.test").unwrap();
-    let shared = app.invite_with_history(&room, &binh).await.unwrap();
+    let shared = app.invite_with_history(&room, &binh, None).await.unwrap();
     assert_eq!(shared, HistoryDelivery::Delivered);
     web.reads(room.as_str(), &before, "trước khi Bình vào")
         .await;
@@ -441,7 +441,7 @@ async fn the_web_takes_the_latest_messages_the_app_shares_and_nothing_before() {
 
     let binh = UserId::parse("@binh:bridge.test").unwrap();
     app.invite(&room, &binh).await.unwrap();
-    let shared = app.share_recent_history(&room, &binh, 1, ROOM_HISTORY);
+    let shared = app.share_recent_history(&room, &binh, 1, ROOM_HISTORY, None);
     assert_eq!(shared.await.unwrap(), HistoryDelivery::Delivered);
     let taken = web.call("takeHistory", json!({ "roomId": room })).await;
     assert_eq!(taken, json!(1));
